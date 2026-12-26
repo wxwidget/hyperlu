@@ -28,3 +28,25 @@ See [benchmark metrics](benchmarks/METRICS.md) for the measurement protocol.
 ## Attribution
 
 The public interface files retain their original copyright notices.
+
+HyperLU contributions are available under the [MIT License](LICENSE).
+Third-party material retains its existing notices and terms.
+
+## Four-baseline workflow
+
+Install SuiteSparse development headers and libraries, then run
+`make -C benchmarks workflow-all` for the dev, heldout, and blind splits.
+Run `eval-dev`, `eval-heldout`, or `eval-blind` in the same directory to
+select one split. KLU and UMFPACK run locally. NICSLU and CKTSO use the
+included historical CSVs by default. Pass the following paths to measure
+all four baselines locally.
+
+```sh
+make -C benchmarks workflow-all \
+  NICSLU_INCLUDE=/path/to/nicslu/include \
+  NICSLU_LIB=/path/to/libnicslu.so \
+  CKTSO_LIB=/path/to/libcktso.so
+```
+
+Supply the external solvers and their licenses separately. Use the live
+measurements for same-machine comparisons.

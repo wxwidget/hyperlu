@@ -61,7 +61,7 @@ def main():
     ap = argparse.ArgumentParser(description="Compare HyperLU against open-source and SOTA solvers")
     ap.add_argument("--title", default="HyperLU Benchmark")
     ap.add_argument("--hyperlu", required=True, help="Comma-separated HyperLU CSV files")
-    ap.add_argument("--baselines", required=True, help="Comma-separated baseline CSV files (KLU, UMFPACK, CKTSO)")
+    ap.add_argument("--baselines", required=True, help="Comma-separated baseline CSV files (KLU, UMFPACK, NICSLU_202110, CKTSO)")
     args = ap.parse_args()
 
     D = {}
@@ -79,7 +79,7 @@ def main():
                         names.append(nm)
                         seen.add(nm)
 
-    avail = [s for s in ("KLU", "UMFPACK", "CKTSO")
+    avail = [s for s in ("KLU", "UMFPACK", "NICSLU_202110", "CKTSO")
              if any((s, nm) in D for nm in names)]
 
     print(f"=== {args.title} ({len(names)} SuiteSparse matrices) ===")
@@ -109,8 +109,8 @@ def main():
 
     print("\nSUMMARY (Geometric Mean Speedup > 1.0x means HyperLU is FASTER):")
     for base in avail:
-        base_indices = (0, 1, 2, 3, 4, 5) if base == "CKTSO" else (0, 1, 2, 1, 2, 5)
-        pairs = [(D[("HyperLU", name)], D.get((base, name))) for name in names]
+        base_indices = (0, 1, 2, 3, 4, 5) if base in ("NICSLU_202110", "CKTSO") else (0, 1, 2, 1, 2, 5)
+        pairs = [(D.get(("HyperLU", name)), D.get((base, name))) for name in names]
         metrics = []
         for idx, (label, base_idx) in enumerate(zip(("Ana", "F1", "R1", "F4", "R4", "Sol"), base_indices)):
             ratios = []

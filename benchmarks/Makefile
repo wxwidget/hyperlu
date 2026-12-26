@@ -47,29 +47,33 @@ define RUN_LIST
 	done < $(4)
 endef
 
-eval-dev: bench
-	@test -f $(DATA_DIR)/dev.list || python3 download_suitesparse.py --split dev --data-dir $(DATA_DIR)
-	$(call RUN_LIST,./bench_hyperlu HyperLU,$(DATA_DIR)/hyperlu_dev.csv,HyperLU,$(DATA_DIR)/dev.list)
-	$(call RUN_LIST,./bench_suitesparse KLU,$(DATA_DIR)/klu_dev.csv,KLU,$(DATA_DIR)/dev.list)
-	$(call RUN_LIST,./bench_suitesparse UMFPACK,$(DATA_DIR)/umfpack_dev.csv,UMFPACK,$(DATA_DIR)/dev.list)
-	python3 eval_compare.py --title "DEV (21 matrices)" --hyperlu $(DATA_DIR)/hyperlu_dev.csv \
-		--baselines $(DATA_DIR)/klu_dev.csv,$(DATA_DIR)/umfpack_dev.csv,$(BASE_DIR)/cktso_dev.csv
+SPLITS := dev heldout blind
+EVAL_TARGETS := $(addprefix eval-,$(SPLITS))
+NICSLU_INCLUDE ?=
 
-eval-heldout: bench
-	@test -f $(DATA_DIR)/heldout.list || python3 download_suitesparse.py --split heldout --data-dir $(DATA_DIR)
-	$(call RUN_LIST,./bench_hyperlu HyperLU,$(DATA_DIR)/hyperlu_heldout.csv,HyperLU,$(DATA_DIR)/heldout.list)
-	$(call RUN_LIST,./bench_suitesparse KLU,$(DATA_DIR)/klu_heldout.csv,KLU,$(DATA_DIR)/heldout.list)
-	$(call RUN_LIST,./bench_suitesparse UMFPACK,$(DATA_DIR)/umfpack_heldout.csv,UMFPACK,$(DATA_DIR)/heldout.list)
-	python3 eval_compare.py --title "HELDOUT (15 matrices)" --hyperlu $(DATA_DIR)/hyperlu_heldout.csv \
-		--baselines $(DATA_DIR)/klu_heldout.csv,$(DATA_DIR)/umfpack_heldout.csv,$(BASE_DIR)/cktso_heldout.csv
+.PHONY: workflow-all $(EVAL_TARGETS)
+workflow-all: $(EVAL_TARGETS)
 
-eval-blind: bench
-	@test -f $(DATA_DIR)/blind.list || python3 download_suitesparse.py --split blind --data-dir $(DATA_DIR)
-	$(call RUN_LIST,./bench_hyperlu HyperLU,$(DATA_DIR)/hyperlu_blind.csv,HyperLU,$(DATA_DIR)/blind.list)
-	$(call RUN_LIST,./bench_suitesparse KLU,$(DATA_DIR)/klu_blind.csv,KLU,$(DATA_DIR)/blind.list)
-	$(call RUN_LIST,./bench_suitesparse UMFPACK,$(DATA_DIR)/umfpack_blind.csv,UMFPACK,$(DATA_DIR)/blind.list)
-	python3 eval_compare.py --title "BLIND UNSEEN (15 matrices)" --hyperlu $(DATA_DIR)/hyperlu_blind.csv \
-		--baselines $(DATA_DIR)/klu_blind.csv,$(DATA_DIR)/umfpack_blind.csv,$(BASE_DIR)/cktso_blind.csv
+bench_nicslu: bench_nicslu.c mm_loader.h
+	@test -n "$(NICSLU_INCLUDE)" || { echo "Set NICSLU_INCLUDE to the external NICSLU header directory"; exit 2; }
+	$(CC) -O3 -I"$(NICSLU_INCLUDE)" $< -o $@ -ldl -lm
+
+$(EVAL_TARGETS): eval-%: bench_hyperlu bench_suitesparse $(if $(NICSLU_LIB),bench_nicslu) $(if $(CKTSO_LIB),bench_cktso)
+	@test -f $(DATA_DIR)/$*.list || python3 download_suitesparse.py --split $* --data-dir $(DATA_DIR)
+	$(if $(NICSLU_LIB),./bench_nicslu NICSLU_202110 /dev/null "$(NICSLU_LIB)")
+	$(if $(CKTSO_LIB),CKTSO_LIB="$(CKTSO_LIB)" ./bench_cktso CKTSO /dev/null)
+	$(call RUN_LIST,./bench_hyperlu HyperLU,$(DATA_DIR)/hyperlu_$*.csv,HyperLU,$(DATA_DIR)/$*.list)
+	$(call RUN_LIST,./bench_suitesparse KLU,$(DATA_DIR)/klu_$*.csv,KLU,$(DATA_DIR)/$*.list)
+	$(call RUN_LIST,./bench_suitesparse UMFPACK,$(DATA_DIR)/umfpack_$*.csv,UMFPACK,$(DATA_DIR)/$*.list)
+ifdef NICSLU_LIB
+	$(call RUN_LIST,NICSLU_LIB="$(NICSLU_LIB)" ./bench_nicslu NICSLU_202110,$(DATA_DIR)/nicslu_$*.csv,NICSLU_202110,$(DATA_DIR)/$*.list)
+endif
+ifdef CKTSO_LIB
+	$(call RUN_LIST,CKTSO_LIB="$(CKTSO_LIB)" ./bench_cktso CKTSO,$(DATA_DIR)/cktso_$*.csv,CKTSO,$(DATA_DIR)/$*.list)
+endif
+	@echo "NICSLU $(if $(NICSLU_LIB),live,saved CSV) | CKTSO $(if $(CKTSO_LIB),live,saved CSV)"
+	python3 eval_compare.py --title "$* comparison" --hyperlu $(DATA_DIR)/hyperlu_$*.csv \
+		--baselines "$(DATA_DIR)/klu_$*.csv,$(DATA_DIR)/umfpack_$*.csv,$(if $(NICSLU_LIB),$(DATA_DIR)/nicslu_$*.csv,$(BASE_DIR)/nicslu202110_$*.csv),$(if $(CKTSO_LIB),$(DATA_DIR)/cktso_$*.csv,$(BASE_DIR)/cktso_$*.csv)"
 
 eval-scaling: bench_scaling
 	@test -f $(DATA_DIR)/dev.list || python3 download_suitesparse.py --split dev --data-dir $(DATA_DIR)
@@ -91,4 +95,4 @@ workflow-cktso: bench_hyperlu bench_cktso
 		$(if $(HYPERLU_REFERENCE),--reference "$(HYPERLU_REFERENCE)")
 
 clean:
-	rm -f bench_hyperlu bench_suitesparse bench_cktso bench_scaling
+	rm -f bench_nicslu bench_hyperlu bench_suitesparse bench_cktso bench_scaling

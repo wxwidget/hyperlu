@@ -5,3 +5,4 @@
 /benchmarks/bench_scaling
 /benchmarks/bench_suitesparse
 __pycache__/
+/benchmarks/bench_nicslu
