@@ -15,3 +15,18 @@ Cite HyperLU as *HyperLU contributors. HyperLU, sparse direct LU solver. Version
 - [UMFPACK in SuiteSparse](https://github.com/DrTimothyAldenDavis/SuiteSparse/tree/dev/UMFPACK)
 - [NICSLU](https://github.com/chenxm1986/nicslu)
 - [CKTSO](https://github.com/chenxm1986/cktso)
+
+## Methods in the source
+
+The sources below describe the underlying methods. HyperLU combines them with its own candidate selection, fill limits, and execution kernels.
+
+| Method | HyperLU implementation | Reference |
+| --- | --- | --- |
+| Left-looking sparse LU and sparse reach | [Real factorization](hyperlu_factor_real.c), [complex factorization](hyperlu_factor_complex.c), [symbolic analysis](hyperlu_symbolic.c) | Gilbert and Peierls (1988), listed above |
+| Approximate minimum degree and quotient graphs | [Ordering](hyperlu_order.c) | Amestoy, Davis, and Duff (1996), listed above |
+| Column approximate minimum degree | [Ordering](hyperlu_order.c) | Davis, Gilbert, Larimore, and Ng (2004). A column approximate minimum degree ordering algorithm. *ACM TOMS*, 30(3), 353–376. [DOI](https://doi.org/10.1145/1024074.1024079) |
+| Weighted matching for the diagonal | [Ordering](hyperlu_order.c) | Duff and Koster (2001). On algorithms for permuting large entries to the diagonal of a sparse matrix. *SIAM Journal on Matrix Analysis and Applications*, 22(4), 973–996. [DOI](https://doi.org/10.1137/S0895479899358443) |
+| Block triangular form via strongly connected components | [Ordering](hyperlu_order.c) | Tarjan (1972). Depth-first search and linear graph algorithms. *SIAM Journal on Computing*, 1(2), 146–160. [DOI](https://doi.org/10.1137/0201010) |
+| Elimination tree counts | [Ordering](hyperlu_order.c), [symbolic analysis](hyperlu_symbolic.c) | Gilbert, Ng, and Peyton (1994). An efficient algorithm to compute row and column counts for sparse Cholesky factorization. *SIAM Journal on Matrix Analysis and Applications*, 15(4), 1075–1091. [DOI](https://doi.org/10.1137/0615076) |
+| Multilevel nested dissection and coarsening | [Nested dissection](hyperlu_nd.c) | Karypis and Kumar (1998). A fast and high quality multilevel scheme for partitioning irregular graphs. *SIAM Journal on Scientific Computing*, 20(1), 359–392. [DOI](https://doi.org/10.1137/S1064827595287997) |
+| Multifrontal LU and Schur complement updates | [Real fronts](hyperlu_mf_real.c), [complex fronts](hyperlu_mf_complex.c), [Schur complement](hyperlu_schur.c) | Davis and Duff (1997), listed above |
