@@ -1,0 +1,7 @@
+/build/
+/benchmarks/data/
+/benchmarks/bench_hyperlu
+/benchmarks/bench_cktso
+/benchmarks/bench_scaling
+/benchmarks/bench_suitesparse
+__pycache__/
