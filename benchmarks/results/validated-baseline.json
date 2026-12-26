@@ -1,0 +1,121 @@
+{
+  "target": 2,
+  "matrices": 51,
+  "hyperlu_failed": [],
+  "cktso_unavailable": [
+    "mplate",
+    "poisson3Db"
+  ],
+  "stages": {
+    "Analyze": {
+      "speedup": 1.1568167682376358,
+      "pairs": 49,
+      "slowest": [
+        {
+          "matrix": "conf5_0-4x4-10",
+          "speedup": 0.4224496831163321
+        },
+        {
+          "matrix": "conf5_0-4x4-14",
+          "speedup": 0.4472249826843738
+        },
+        {
+          "matrix": "lung2",
+          "speedup": 0.49123964354797234
+        }
+      ]
+    },
+    "Factor1": {
+      "speedup": 1.9201739838446514,
+      "pairs": 49,
+      "slowest": [
+        {
+          "matrix": "qc2534",
+          "speedup": 0.7114600495181643
+        },
+        {
+          "matrix": "circuit_1",
+          "speedup": 0.9947643979057592
+        },
+        {
+          "matrix": "young2c",
+          "speedup": 1.2254335260115607
+        }
+      ]
+    },
+    "Refactor1": {
+      "speedup": 1.6547383454833369,
+      "pairs": 49,
+      "slowest": [
+        {
+          "matrix": "circuit_1",
+          "speedup": 0.7719780219780221
+        },
+        {
+          "matrix": "494_bus",
+          "speedup": 0.7777777777777779
+        },
+        {
+          "matrix": "685_bus",
+          "speedup": 0.8214285714285714
+        }
+      ]
+    },
+    "Factor4": {
+      "speedup": 1.8367703328254539,
+      "pairs": 49,
+      "slowest": [
+        {
+          "matrix": "qc2534",
+          "speedup": 0.4048462671248159
+        },
+        {
+          "matrix": "mhd1280a",
+          "speedup": 0.6187898704813455
+        },
+        {
+          "matrix": "young2c",
+          "speedup": 0.6823529411764706
+        }
+      ]
+    },
+    "Refactor4": {
+      "speedup": 1.6588006709021497,
+      "pairs": 49,
+      "slowest": [
+        {
+          "matrix": "qc2534",
+          "speedup": 0.2747064963375546
+        },
+        {
+          "matrix": "memplus",
+          "speedup": 0.5314900153609831
+        },
+        {
+          "matrix": "ex33",
+          "speedup": 0.6473214285714285
+        }
+      ]
+    },
+    "Solve": {
+      "speedup": 1.6275265569039548,
+      "pairs": 49,
+      "slowest": [
+        {
+          "matrix": "circuit_1",
+          "speedup": 0.462478184991274
+        },
+        {
+          "matrix": "memplus",
+          "speedup": 0.6872852233676976
+        },
+        {
+          "matrix": "lung2",
+          "speedup": 0.7208485735186541
+        }
+      ]
+    }
+  },
+  "passed": false,
+  "baseline": "live CKTSO"
+}
