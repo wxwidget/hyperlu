@@ -47,18 +47,25 @@ define RUN_LIST
 	done < $(4)
 endef
 
+comma := ,
 SPLITS := dev heldout blind
 EVAL_TARGETS := $(addprefix eval-,$(SPLITS))
 NICSLU_INCLUDE ?=
+PARDISO ?= 0
+MKL_LIB_DIR ?= $(MKLROOT)/lib
 
 .PHONY: workflow-all $(EVAL_TARGETS)
 workflow-all: $(EVAL_TARGETS)
+
+bench_pardiso: bench_pardiso.c mm_loader.h
+	@test -n "$(MKLROOT)" || { echo "Set MKLROOT to the Intel oneMKL installation"; exit 2; }
+	$(CC) -O3 -I"$(MKLROOT)/include" $< -o $@ -L"$(MKL_LIB_DIR)" -Wl,-rpath,"$(MKL_LIB_DIR)" -lmkl_rt -pthread -lm -ldl
 
 bench_nicslu: bench_nicslu.c mm_loader.h
 	@test -n "$(NICSLU_INCLUDE)" || { echo "Set NICSLU_INCLUDE to the external NICSLU header directory"; exit 2; }
 	$(CC) -O3 -I"$(NICSLU_INCLUDE)" $< -o $@ -ldl -lm
 
-$(EVAL_TARGETS): eval-%: bench_hyperlu bench_suitesparse $(if $(NICSLU_LIB),bench_nicslu) $(if $(CKTSO_LIB),bench_cktso)
+$(EVAL_TARGETS): eval-%: bench_hyperlu bench_suitesparse $(if $(NICSLU_LIB),bench_nicslu) $(if $(CKTSO_LIB),bench_cktso) $(if $(filter 1,$(PARDISO)),bench_pardiso)
 	@test -f $(DATA_DIR)/$*.list || python3 download_suitesparse.py --split $* --data-dir $(DATA_DIR)
 	$(if $(NICSLU_LIB),./bench_nicslu NICSLU_202110 /dev/null "$(NICSLU_LIB)")
 	$(if $(CKTSO_LIB),CKTSO_LIB="$(CKTSO_LIB)" ./bench_cktso CKTSO /dev/null)
@@ -71,9 +78,13 @@ endif
 ifdef CKTSO_LIB
 	$(call RUN_LIST,CKTSO_LIB="$(CKTSO_LIB)" ./bench_cktso CKTSO,$(DATA_DIR)/cktso_$*.csv,CKTSO,$(DATA_DIR)/$*.list)
 endif
+ifeq ($(PARDISO),1)
+	./bench_pardiso /dev/null
+	$(call RUN_LIST,./bench_pardiso,$(DATA_DIR)/pardiso_$*.csv,PARDISO,$(DATA_DIR)/$*.list)
+endif
 	@echo "NICSLU $(if $(NICSLU_LIB),live,saved CSV) | CKTSO $(if $(CKTSO_LIB),live,saved CSV)"
 	python3 eval_compare.py --title "$* comparison" --hyperlu $(DATA_DIR)/hyperlu_$*.csv \
-		--baselines "$(DATA_DIR)/klu_$*.csv,$(DATA_DIR)/umfpack_$*.csv,$(if $(NICSLU_LIB),$(DATA_DIR)/nicslu_$*.csv,$(BASE_DIR)/nicslu202110_$*.csv),$(if $(CKTSO_LIB),$(DATA_DIR)/cktso_$*.csv,$(BASE_DIR)/cktso_$*.csv)"
+		--baselines "$(DATA_DIR)/klu_$*.csv,$(DATA_DIR)/umfpack_$*.csv,$(if $(NICSLU_LIB),$(DATA_DIR)/nicslu_$*.csv,$(BASE_DIR)/nicslu202110_$*.csv),$(if $(CKTSO_LIB),$(DATA_DIR)/cktso_$*.csv,$(BASE_DIR)/cktso_$*.csv)$(if $(filter 1,$(PARDISO)),$(comma)$(DATA_DIR)/pardiso_$*.csv)"
 
 eval-scaling: bench_scaling
 	@test -f $(DATA_DIR)/dev.list || python3 download_suitesparse.py --split dev --data-dir $(DATA_DIR)
@@ -95,4 +106,4 @@ workflow-cktso: bench_hyperlu bench_cktso
 		$(if $(HYPERLU_REFERENCE),--reference "$(HYPERLU_REFERENCE)")
 
 clean:
-	rm -f bench_nicslu bench_hyperlu bench_suitesparse bench_cktso bench_scaling
+	rm -f bench_pardiso bench_nicslu bench_hyperlu bench_suitesparse bench_cktso bench_scaling

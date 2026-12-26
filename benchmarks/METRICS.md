@@ -94,3 +94,9 @@ CSV,solver,name,cat,diff,is_c,n,nnz,ord,ana_ms,f1_ms,r1_ms,f4_ms,r4_ms,sol_ms,nn
 | 17 | `relres` | float | 相对残差（失败记为 `1e9`） |
 | 18 | `flops` | float | 估算分解 FLOPs |
 | 19 | `status` | string | `OK` / `FAIL` / `TIMEOUT` / `LOADERR` / 错误码 |
+
+## Intel oneMKL PARDISO
+
+PARDISO 适配器使用 LP64 C 接口、零起始 CSR，以及非对称实数和复数矩阵类型 11 和 13。每个矩阵分别以请求 1 线程和 4 线程建立独立实例。计时阶段对应 phase 11（Analyze）、phase 22（F1/F4）、phase 33（Solve）。Analyze 和单右端项 Solve 取四线程配置结果。关闭动态线程调整，并将迭代改进步数设为零。两个配置都用与其他适配器相同的右端项检查相对残差。
+
+重复 phase 22 测的是复用符号分析后的常规数值分解。适配器将 R1/R4 标记为缺失，因为这里没有测量独立的固定主元快速重分解操作。报告对这两项显示零个有效配对。参见 [Intel oneMKL PARDISO 接口说明](https://www.intel.com/content/www/us/en/docs/onemkl/developer-reference-c/latest/pardiso.html)。

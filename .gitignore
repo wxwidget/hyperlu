@@ -6,3 +6,4 @@
 /benchmarks/bench_suitesparse
 __pycache__/
 /benchmarks/bench_nicslu
+/benchmarks/bench_pardiso

@@ -61,7 +61,7 @@ def main():
     ap = argparse.ArgumentParser(description="Compare HyperLU against open-source and SOTA solvers")
     ap.add_argument("--title", default="HyperLU Benchmark")
     ap.add_argument("--hyperlu", required=True, help="Comma-separated HyperLU CSV files")
-    ap.add_argument("--baselines", required=True, help="Comma-separated baseline CSV files (KLU, UMFPACK, NICSLU_202110, CKTSO)")
+    ap.add_argument("--baselines", required=True, help="Comma-separated baseline CSV files (KLU, UMFPACK, NICSLU_202110, CKTSO, PARDISO)")
     args = ap.parse_args()
 
     D = {}
@@ -79,12 +79,12 @@ def main():
                         names.append(nm)
                         seen.add(nm)
 
-    avail = [s for s in ("KLU", "UMFPACK", "NICSLU_202110", "CKTSO")
+    avail = [s for s in ("KLU", "UMFPACK", "NICSLU_202110", "CKTSO", "PARDISO")
              if any((s, nm) in D for nm in names)]
 
     print(f"=== {args.title} ({len(names)} SuiteSparse matrices) ===")
     print(f"Baselines detected: {', '.join(avail)}")
-    print(f"{'Matrix':14s} {'Cat':10s} {'Diff':4s} {'C':1s} | {'HyperLU F1/F4/R4/Sol (ms)':26s} | {'KLU F1/Sol':15s} | {'UMF F1/Sol':15s} | {'CKTSO F4':9s} | {'Res(H)':7s}")
+    print(f"{'Matrix':14s} {'Cat':10s} {'Diff':4s} {'C':1s} | {'HyperLU F1/F4/R4/Sol (ms)':26s} | {'KLU F1/Sol':15s} | {'UMF F1/Sol':15s} | {'CKTSO F4':9s} | {'PARDISO F4':10s} | {'Res(H)':7s}")
     print("-" * 124)
 
     def fv(d, idx, dec=2):
@@ -100,16 +100,18 @@ def main():
         klu = D.get(("KLU", nm))
         umf = D.get(("UMFPACK", nm))
         ckt = D.get(("CKTSO", nm))
+        pardiso = D.get(("PARDISO", nm))
         h_str = f"{fv(h,1)}/{fv(h,3)}/{fv(h,4)}/{fv(h,5,2)}"
         k_str = f"{fv(klu,1)}/{fv(klu,5,2)}" if klu else "-"
         u_str = f"{fv(umf,1)}/{fv(umf,5,2)}" if umf else "-"
         c_str = fv(ckt, 3) if ckt else "-"
+        p_str = fv(pardiso, 3) if pardiso else "-"
         res_s = "ERR" if h["relres"] > 1e8 else f"{h['relres']:.0e}"
-        print(f"{nm:14s} {h['cat']:10s} {h['diff'][:4]:4s} {'Z' if h['is_c'] else 'R'} | {h_str:26s} | {k_str:15s} | {u_str:15s} | {c_str:9s} | {res_s:7s}")
+        print(f"{nm:14s} {h['cat']:10s} {h['diff'][:4]:4s} {'Z' if h['is_c'] else 'R'} | {h_str:26s} | {k_str:15s} | {u_str:15s} | {c_str:9s} | {p_str:10s} | {res_s:7s}")
 
     print("\nSUMMARY (Geometric Mean Speedup > 1.0x means HyperLU is FASTER):")
     for base in avail:
-        base_indices = (0, 1, 2, 3, 4, 5) if base in ("NICSLU_202110", "CKTSO") else (0, 1, 2, 1, 2, 5)
+        base_indices = (0, 1, 2, 3, 4, 5) if base in ("NICSLU_202110", "CKTSO", "PARDISO") else (0, 1, 2, 1, 2, 5)
         pairs = [(D.get(("HyperLU", name)), D.get((base, name))) for name in names]
         metrics = []
         for idx, (label, base_idx) in enumerate(zip(("Ana", "F1", "R1", "F4", "R4", "Sol"), base_indices)):

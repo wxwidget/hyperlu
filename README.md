@@ -47,6 +47,7 @@ cc -Iinclude demo/demo_real.c build/libhyperlu.a -pthread -lm -o build/first_sol
 | CKTSO | Parallel sparse LU comparison and paired performance target |
 | KLU | SuiteSparse single-threaded baseline designed for circuit simulation |
 | UMFPACK | SuiteSparse single-threaded multifrontal baseline |
+| Intel oneMKL PARDISO | Optional parallel sparse LU baseline using the external LP64 library |
 
 Install Python 3, the SuiteSparse development package (`libsuitesparse-dev` on Debian/Ubuntu), and the BLAS development package (`libblas-dev`). Then run:
 
@@ -65,6 +66,20 @@ make -C benchmarks workflow-all \
 ```
 
 Run `CKTSO_LIB=/path/to/libcktso.so make -C benchmarks workflow-cktso WORKFLOW_REPEATS=3` for repeated paired CKTSO measurements. Report the relative residuals, valid pair counts, missing cases, and geometric mean speedup for each stage. For KLU and UMFPACK, the comparison uses their single-threaded timings as the reference for the corresponding four-thread HyperLU stages where a timing exists. A 2× speedup in all six stages is a project target. See the [measurement protocol](benchmarks/METRICS.md).
+
+### Intel oneMKL PARDISO
+
+Install the oneMKL C headers and threaded runtime. Run the same three splits
+with PARDISO enabled:
+
+```sh
+make -C benchmarks workflow-all PARDISO=1 MKLROOT=/opt/intel/oneapi/mkl/latest
+```
+
+Set `MKL_LIB_DIR` if the runtime library lives outside `MKLROOT/lib`. Use a
+threaded oneMKL runtime configuration for the four-thread comparison. Each
+split writes `data/pardiso_<split>.csv` and includes PARDISO in the report.
+Historical tables below predate this adapter. See the [PARDISO timing protocol](benchmarks/METRICS.md#intel-onemkl-pardiso).
 
 ### Recorded performance
 

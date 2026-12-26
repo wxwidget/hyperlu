@@ -47,6 +47,7 @@ cc -Iinclude demo/demo_real.c build/libhyperlu.a -pthread -lm -o build/first_sol
 | CKTSO | 并行稀疏 LU 对照，也是配对测试的性能目标 |
 | KLU | SuiteSparse 中面向电路仿真的单线程对照 |
 | UMFPACK | SuiteSparse 中的单线程多波前对照 |
+| Intel oneMKL PARDISO | 使用外部 LP64 库的可选并行稀疏 LU 对照 |
 
 安装 Python 3、SuiteSparse 和 BLAS 开发包。Debian 或 Ubuntu 上对应的库包为 `libsuitesparse-dev` 和 `libblas-dev`。
 
@@ -65,6 +66,16 @@ make -C benchmarks workflow-all \
 ```
 
 重复测量 CKTSO 可运行 `CKTSO_LIB=/path/to/libcktso.so make -C benchmarks workflow-cktso WORKFLOW_REPEATS=3`。报告应包含相对残差、有效配对数、缺失样本及各阶段加速比的几何平均。对于 KLU 和 UMFPACK，有对应阶段数据时用其单线程耗时作为 HyperLU 四线程阶段的参考。六个阶段各达到 2× 是项目目标。详见[测量协议](benchmarks/METRICS.md)。
+
+### Intel oneMKL PARDISO
+
+安装 oneMKL 的 C 头文件和多线程运行库后，用以下命令在同样的三组矩阵上加入 PARDISO：
+
+```sh
+make -C benchmarks workflow-all PARDISO=1 MKLROOT=/opt/intel/oneapi/mkl/latest
+```
+
+如果运行库位于 `MKLROOT/lib` 之外，请设置 `MKL_LIB_DIR`。四线程对比需要使用多线程 oneMKL 运行库。每组会生成 `data/pardiso_<split>.csv` 并将 PARDISO 纳入汇总。下方表格是接入适配器前的成绩。[PARDISO 计时口径](benchmarks/METRICS.md#intel-onemkl-pardiso)
 
 ### 已记录的性能
 
