@@ -54,6 +54,18 @@ static double ordering_lower_bound(_uint_t n, _uint_t arcs, int use_nnz)
     return 2 * ((2 * q + 1) * edges - q * (q + 1) * (n - 1));
 }
 
+#ifdef HYPERLU_TRY_AMO2
+/* H1-007. Use one quotient-graph traversal to screen inexpensive patterns.
+ * Like CHOLMOD nmethods, compare predicted fill and work per entry. Here
+ * both scores refer to the undirected union, not the numerical LU.
+ * These are empirical budgets, not bounds on the winning ordering. */
+static int inexpensive_pattern(const HyperluOrderCand *c, _uint_t arcs)
+{
+    return arcs && c->pred_nnz > 0 && c->pred_flops >= 0 &&
+           c->pred_nnz <= 8.0 * arcs && c->pred_flops <= 192.0 * c->pred_nnz;
+}
+#endif
+
 /* Every worker reads the same graph until dispatch joins. Preserve the
  * method list order when breaking equal-cost ties, including on SCCs. */
 static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap,
@@ -81,10 +93,29 @@ static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap
     {
         int use_nnz = ctx->cfg[22] < 0;
         double bound = n <= 512 ? ordering_lower_bound(n, ap[n], use_nnz) : -1;
-        for (int i = 0; i < count; ++i)
+        int probe = -1;
+        int accept = 0;
+#ifdef HYPERLU_TRY_AMO2
+        if (!block && !ctx->disable_schur && !ctx->is_complex && !use_nnz &&
+            (int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL)
+        {
+            for (int i = 0; i < count; ++i)
+                if (methods[i] == ORDERING_AMO2)
+                {
+                    probe = i;
+                    if (hyperlu_run_ordering_candidate(ctx, &candidates[i]) == HYPERLU_OK)
+                        accept = inexpensive_pattern(&candidates[i], ap[n]);
+                    break;
+                }
+        }
+#endif
+        /* On rejection reuse the probe in its original tie-break slot.
+         * A later probe cannot beat an earlier exact lower-bound winner. */
+        for (int i = 0; !accept && i < count; ++i)
         {
             HyperluOrderCand *candidate = &candidates[i];
-            if (hyperlu_run_ordering_candidate(ctx, candidate) != HYPERLU_OK) continue;
+            if (i != probe) hyperlu_run_ordering_candidate(ctx, candidate);
+            if (candidate->status != HYPERLU_OK || !candidate->perm) continue;
             double score = use_nnz ? candidate->pred_nnz : candidate->pred_flops;
             if (score == bound) break;
         }

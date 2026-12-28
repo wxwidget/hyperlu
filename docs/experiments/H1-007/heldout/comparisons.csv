@@ -1,0 +1,7 @@
+split,mode,kind,baseline,baseline_threads,solver,threads,pairs,cases,speedup
+all,first,solver,reference,1,hyperlu,1,15,15,1.2052978674005603
+all,updates,solver,reference,1,hyperlu,1,15,15,3.561930498633082
+all,complete,solver,reference,1,hyperlu,1,15,15,1.7723435278424227
+heldout,first,solver,reference,1,hyperlu,1,15,15,1.2052978674005603
+heldout,updates,solver,reference,1,hyperlu,1,15,15,3.561930498633082
+heldout,complete,solver,reference,1,hyperlu,1,15,15,1.7723435278424227

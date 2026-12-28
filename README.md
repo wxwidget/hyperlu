@@ -61,6 +61,8 @@ Fill-in means new entries created in L and U. It adds arithmetic and memory traf
 
 [Performance exploration roadmap](docs/performance-roadmap.md) defines the end-to-end milestones and adoption criteria against CKTSO. [Luna task cards (Chinese)](docs/luna-tasks.md) break the plan into individual experiments. Run `python3 docs/luna.py A01` to start with archived data.
 
+[Single-thread update experiment](docs/experiments/H1-007/README.md) measured a 2.039× geometric mean speedup over the previous HyperLU on 50 valid pairs for small, smooth changes and a fixed RHS. The solution-only candidate passed 51/51 versus 50/51. Direct LU with fresh factors measured 1.270× on dev. Both experiments are opt-in.
+
 ## Quality and API documentation
 
 | Command | Coverage |

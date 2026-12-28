@@ -1,0 +1,13 @@
+split,mode,solver,threads,solved,cases,success_rate
+all,first,hyperlu,1,15,15,1.0
+all,first,reference,1,15,15,1.0
+all,updates,hyperlu,1,15,15,1.0
+all,updates,reference,1,14,15,0.9333333333333333
+all,complete,hyperlu,1,15,15,1.0
+all,complete,reference,1,14,15,0.9333333333333333
+blind,first,hyperlu,1,15,15,1.0
+blind,first,reference,1,15,15,1.0
+blind,updates,hyperlu,1,15,15,1.0
+blind,updates,reference,1,14,15,0.9333333333333333
+blind,complete,hyperlu,1,15,15,1.0
+blind,complete,reference,1,14,15,0.9333333333333333

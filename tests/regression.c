@@ -64,8 +64,61 @@ static void rebuild_after_singular_update(void)
     CHECK(HyperLU_Free(solver) == 0);
 }
 
+/* A real tridiagonal graph fits the H1-007 work and fill budgets.
+ * Exercise plan ownership across repeated Analyze and changed values. */
+static void serial_order_probe(void)
+{
+    enum { n = 600 };
+    _uint_t ap[n+1], ai[3*n], nz = 0;
+    double ax[3*n], rhs[n], expected[n];
+    IHyperLU solver = NULL;
+    double *cfg;
+    const double *stats;
+    CHECK(HyperLU_Initialize(&solver, &cfg, &stats, NULL) == 0);
+    cfg[3] = ORDERING_BEST_SEQUENTIAL;
+    for (int i = 0; i < n; ++i)
+    {
+        ap[i] = nz;
+        if (i) ai[nz++] = i-1;
+        ai[nz++] = i;
+        if (i+1 < n) ai[nz++] = i+1;
+        expected[i] = 1;
+    }
+    ap[n] = nz;
+    for (int round = 0; round < 2; ++round)
+    {
+        cfg[22] = -round;
+        for (int step = 0; step < 3; ++step)
+        {
+            for (_uint_t i = 0; i < n; ++i)
+            {
+                rhs[i] = 0;
+                for (_uint_t j = ap[i]; j < ap[i+1]; ++j)
+                {
+                    ax[j] = ai[j] == i ? 5 + step : -1;
+                    rhs[i] += ax[j];
+                }
+            }
+            if (!step)
+            {
+                CHECK(HyperLU_Analyze(solver, n, ax, ai, ap, MATRIX_ROW_REAL,
+                                      NULL, NULL, NULL, NULL) == 0);
+#ifdef HYPERLU_TRY_AMO2
+                if (!round) CHECK(stats[16] == ORDERING_AMO2);
+#endif
+                CHECK(HyperLU_Factorize(solver, ax, 1) == 0);
+            }
+            else CHECK(HyperLU_ReFactorize(solver, ax, 1) == 0);
+            CHECK(HyperLU_Solve(solver, rhs, NULL) == 0);
+            check_vector(rhs, expected, n);
+        }
+    }
+    CHECK(HyperLU_Free(solver) == 0);
+}
+
 int main(void)
 {
+    serial_order_probe();
     changed_values_and_pattern(1);
     changed_values_and_pattern(2);
     changed_values_and_pattern(4);

@@ -95,7 +95,11 @@ clean:
 .PHONY: check check-int64 docs
 test: check
 
-check: $(BUILD)/test-unit $(BUILD)/test-regression
+$(BUILD)/test-correction: benchmarks/correction.h benchmarks/mm_loader.h
+$(BUILD)/test-correction: CFLAGS += -Wno-unused-function
+
+check: $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction
+	$(BUILD)/test-correction
 	$(BUILD)/test-unit
 	$(BUILD)/test-regression
 	python3 -m unittest discover -s tests -p 'test_*.py'

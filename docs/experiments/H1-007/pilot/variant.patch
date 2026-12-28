@@ -1,0 +1,52 @@
+--- a/benchmarks/correction.h
++++ b/benchmarks/correction.h
+@@ -50,5 +50,5 @@
+ }
+
+-/* Extrapolate up to second differences of verified solutions. This requires
++/* The two latest accepted solutions predict the next one. This requires
+  * no knowledge of the coefficient generator. Always verify the prediction.
+  * Return -1 to request a fresh direct factorization. */
+@@ -57,23 +57,16 @@
+ {
+     size_t count = (size_t)a->n * (a->is_cplx ? 2 : 1);
+-    double *older = previous + count;
+     for (size_t i = 0; i < count; ++i)
+     {
+         double last = x[i];
+-        if (step > 1)
+-        {
+-            double delta = last - previous[i];
+-            x[i] = last + delta;
+-            if (step > 2) x[i] += delta - (previous[i] - older[i]);
+-            older[i] = previous[i];
+-        }
++        if (step > 1) x[i] = last + (last - previous[i]);
+         previous[i] = last;
+     }
+     double old = INFINITY;
+-    for (int iter = 0; iter <= 5; ++iter)
++    for (int iter = 0; iter <= 2; ++iter)
+     {
+         double err = correction_error(a, b, x, r, tolerance);
+         if (err < 1.0) return iter;
+-        if (!(err < old) || iter == 5) break;
++        if (!(err < old) || iter == 2) break;
+         old = err;
+         if (HyperLU_Solve(solver, r, NULL)) break;
+--- a/benchmarks/bench_solver_workflow.c
++++ b/benchmarks/bench_solver_workflow.c
+@@ -45,5 +45,5 @@
+     if (correct)
+     {
+-        history = calloc(count, 3 * sizeof(double));
++        history = calloc(count, 2 * sizeof(double));
+         if (!history) goto done;
+     }
+@@ -91,5 +91,5 @@
+         if (attempt && step)
+         {
+-            corrections = try_correction(solver, &current, rhs, x, history, history + 2 * count,
++            corrections = try_correction(solver, &current, rhs, x, history, history + count,
+                                          step, tolerance);
+             if (corrections < 0) attempt = false;

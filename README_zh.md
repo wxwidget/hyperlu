@@ -61,6 +61,8 @@ flowchart LR
 
 [端到端性能探索路线](docs/performance-roadmap.md)列出对标 CKTSO 的实验、里程碑与采纳条件。 [Luna 任务卡](docs/luna-tasks.md)将研究计划拆成可单独验证的实验。运行 `python3 docs/luna.py A01` 即可从已归档的数据开始。
 
+[单线程变系数实验](docs/experiments/H1-007/README.md)在固定右端项、小幅连续变化下，用历史解预测与旧 LU 修正，50 个有效配对的端到端几何平均为旧版的 2.039×。候选通过 51/51，旧版 50/51。该实验只返回解。要求每步生成新因子的直接法在 dev 为 1.270×。两个实验均默认关闭。
+
 ## 质量验证与 API 文档
 
 | 命令 | 覆盖内容 |

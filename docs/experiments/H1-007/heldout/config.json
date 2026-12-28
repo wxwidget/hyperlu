@@ -1,0 +1,29 @@
+{
+  "driver": "quad",
+  "reference_driver": "base",
+  "lists": [
+    "heldout.list"
+  ],
+  "out": "heldout",
+  "cktso_lib": null,
+  "cktso_cwd": null,
+  "threads": [
+    1
+  ],
+  "trials": 1,
+  "updates": 10,
+  "update_mode": "correct",
+  "perturb": 1e-06,
+  "residual": 1e-08,
+  "timeout": 90,
+  "driver_sha256": {
+    "hyperlu": "7d459fca60839c4af61add6aee4e5ccc6650a7fdd42ccaa0862c688ba1f4ff2b",
+    "reference": "091c872a53a83b9f1eaf894ef6061d4bdabb027076cfbd5c550cf41028f41131"
+  },
+  "solvers": [
+    "hyperlu",
+    "reference"
+  ],
+  "cpu_quota": "200000 100000",
+  "logical_cpus": 3
+}

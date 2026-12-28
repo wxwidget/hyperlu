@@ -69,3 +69,7 @@ python3 docs/experiments/H1-001/replay.py
 ## 实验练习　一次排序值得吗
 
 运行 `python3 docs/experiments/H1-006/replay.py`。找出 Analyze 提速超过 2×、完整工作负载反而变慢的 aft02，观察最后一次求解的路径变化。再运行 `python3 docs/luna.py A01`，用[原始步骤](experiments/H1-006/steps.csv)估算一次排序和重复更新的成本交叉点。[实验限制](experiments/H1-006/README.md)与[后续任务](performance-roadmap.md)解释如何避免把一次观察写成默认策略。
+
+### 从实际记录判断预条件器是否值得复用
+
+在[H1-007](experiments/H1-007/README.md) 中分别运行直接法与只求解数据的 replay.py。用 solution/stderr.log 找到第一次修正失败的矩阵。对照 solution/steps.csv，把步骤 1 与步骤 2 的用时比较，再检查后续直接重分解是否摊薄了首步回退成本。思考为什么即使残差合格，也不能用旧因子的行列式代替新矩阵的行列式。

@@ -1,6 +1,7 @@
 """Run the same cold and fixed-pattern update workloads on each solver."""
 import argparse
 import csv
+import hashlib
 import json
 from math import isfinite
 import os
@@ -128,10 +129,13 @@ def write_csv(path, rows, fields=None):
         writer.writerows(rows)
 
 
-def report(out, coverage, comparisons):
+def report(out, coverage, comparisons, update_mode):
     lines = ["# Solver workflow", "", "## Success coverage", "",
              "| Split | Workload | Solver | Threads | Solved | Success rate |",
              "| --- | --- | --- | ---: | ---: | ---: |"]
+    if update_mode == "correct":
+        lines[1:1] = ["", "**Solution only.** HyperLU uses prediction, correction and fallback. "
+                      "Reference drivers rebuild numerical factors at each update."]
     for row in coverage:
         lines.append("| {split} | {mode} | {solver} | {threads} | {solved}/{cases} | {success_rate:.1%} |".format(**row))
     lines += ["", "## Paired speedups", "",
@@ -148,6 +152,7 @@ def report(out, coverage, comparisons):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--driver", type=Path, required=True)
+    parser.add_argument("--reference-driver", type=Path, help="Paired baseline HyperLU worker")
     parser.add_argument("--lists", nargs="+", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--cktso-lib", type=Path)
@@ -155,7 +160,7 @@ def main():
     parser.add_argument("--threads", nargs="+", type=int, default=[1, 2, 4])
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--updates", type=int, default=10)
-    parser.add_argument("--update-mode", choices=("refactor", "factor"), default="refactor")
+    parser.add_argument("--update-mode", choices=("refactor", "factor", "correct"), default="refactor")
     parser.add_argument("--perturb", type=float, default=1e-6)
     parser.add_argument("--residual", type=float, default=1e-8)
     parser.add_argument("--timeout", type=float, default=90)
@@ -168,6 +173,10 @@ def main():
     args.driver = args.driver.resolve(strict=True)
     args.out.mkdir(parents=True, exist_ok=True)
     solvers = {"hyperlu": (None, [])}
+    drivers = {"hyperlu": args.driver}
+    if args.reference_driver:
+        drivers["reference"] = args.reference_driver.resolve(strict=True)
+        solvers["reference"] = (None, [])
     if args.cktso_cwd and not args.cktso_lib:
         parser.error("--cktso-cwd requires --cktso-lib")
     if args.cktso_lib:
@@ -177,6 +186,8 @@ def main():
     cases = read_cases(args.lists)
     quota = Path("/sys/fs/cgroup/cpu.max")
     settings = {k: str(v.resolve()) if isinstance(v, Path) else v for k, v in vars(args).items()}
+    settings["driver_sha256"] = {name: hashlib.sha256(path.read_bytes()).hexdigest()
+                                 for name, path in drivers.items()}
     settings.update(lists=[str(p.resolve()) for p in args.lists], solvers=list(solvers),
                     cpu_quota=quota.read_text().strip() if quota.exists() else None,
                     logical_cpus=os.cpu_count())
@@ -198,8 +209,13 @@ def main():
                 offset = (number - 1 + trial) % len(arms)
                 for solver, thread in arms[offset:] + arms[:offset]:
                     cwd, extra = solvers[solver]
-                    command = [args.driver, solver, manifest, str(thread), str(args.updates),
-                               str(args.perturb), str(args.residual), args.update_mode, *extra]
+                    backend = "hyperlu" if solver == "reference" else solver
+                    mode = args.update_mode
+                    if mode == "correct" and solver != "hyperlu":
+                        mode = "refactor"  # solution-only comparison against the direct baseline
+                    command = [drivers.get(solver, args.driver), backend, manifest,
+                               str(thread), str(args.updates),
+                               str(args.perturb), str(args.residual), mode, *extra]
                     row, steps, stderr = run_worker(command, cwd, args.timeout, args.updates, args.residual)
                     records[case, solver, thread, trial] = row
                     prefix = (*case, solver, thread, trial + 1)
@@ -217,7 +233,7 @@ def main():
     write_csv(args.out / "comparisons.csv", comparisons,
               ("split", "mode", "kind", "baseline", "baseline_threads", "solver", "threads",
                "pairs", "cases", "speedup"))
-    report(args.out, coverage, comparisons)
+    report(args.out, coverage, comparisons, args.update_mode)
 
 
 if __name__ == "__main__":

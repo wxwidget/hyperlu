@@ -128,3 +128,9 @@ make -C benchmarks workflow-solve BENCH_ARGS='--lists data/dev.list data/heldout
 - `complete` 是首次加全部更新的累计计时。读取输入、生成微扰和残差计算不计入耗时。首次及每次更新都验证残差。一次更新失败即终止该进程的后续更新。首次结果会提前写出，即使该进程之后超时，已验证的首次求解仍进入首次成功率。
 - 成功率按矩阵数计算，每个矩阵在指定模式、求解器和线程设置下必须通过所有重复轮次。分母始终为输入清单中的矩阵数。速度比只用双方全部轮次都通过的矩阵，逐矩阵取各轮时间比的中位数，再求组内几何平均。线程扩展性使用同一求解器的最低指定线程数作为基线，与各更高设置使用同一成功配对规则。
 - 输出包含 `report.md`、`coverage.csv`、`comparisons.csv`、`runs.csv`、`steps.csv`、`config.json` 与 `stderr.log`。前两张 CSV 汇总每组成功率与速度比；运行和步骤表的耗时单位为毫秒。超时、残差失败和库 API 返回码均保留在原始记录。汇总表有有效配对数，便于发现较快结果是否伴随覆盖下降。
+
+### 版本配对与只求解实验
+
+`--reference-driver /path/to/old-worker` 用同一协议交替执行另一份 HyperLU 二进制，比较表中 reference 为分子，hyperlu 为分母。config.json 记录两个驱动的 SHA256。可同时指定 CKTSO。
+
+`--update-mode correct` 是单独的只求解实验。候选用最近最多三个解预测下一步，以旧 LU 预条件，最多修正五次。内部验算、预测、修正和回退均计时。第一次修正失败时对当前数值完整 Factorize，此后各步走直接 ReFactorize。reference 和 CKTSO 始终按 refactor 对照。stderr.log 中 CORRECTION 的两列为更新步号和修正次数，−1 表示本步完整回退，−2 表示后续直接重分解。两种模式均在计时外对每个最终解复验相对残差。此模式不保证新因子可用，不能替代重分解成绩或证明矩阵非奇异。见[实验记录](../docs/experiments/H1-007/README.md)。

@@ -114,6 +114,6 @@ BENCH_ARGS ?=
 workflow-solve: $(WORKFLOW_DRIVER)
 	python3 solver_workflow.py --driver "$(WORKFLOW_DRIVER)" $(BENCH_ARGS)
 
-$(WORKFLOW_DRIVER): bench_solver_workflow.c mm_loader.h cktso_loader.h $(LIB_DIR)/build/libhyperlu.a
+$(WORKFLOW_DRIVER): bench_solver_workflow.c correction.h mm_loader.h cktso_loader.h $(LIB_DIR)/build/libhyperlu.a
 	@mkdir -p $(dir $@)
 	$(CC) -O3 -I$(INC_DIR) $< $(LIB_DIR)/build/libhyperlu.a -o $@ -pthread -ldl -lm

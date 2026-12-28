@@ -1,5 +1,8 @@
 """Regression tests for benchmark coverage and paired timing."""
+import csv
 import math
+import subprocess
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import sys
 import unittest
@@ -9,6 +12,27 @@ from solver_workflow import run_worker, summarize
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_reference_uses_hyperlu_protocol(self):
+        script = Path(__file__).resolve().parents[1] / "benchmarks/solver_workflow.py"
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = root / "dev.list"
+            manifest.write_text("toy circuit easy 0 dev.list\n")
+            for name, ms in (("base", 2), ("new", 1)):
+                driver = root / name
+                driver.write_text("#!/bin/sh\n"
+                                  'test "$1" = hyperlu || exit 2\n'
+                                  f"echo STEP,0,{ms},1e-14,ok,0\n")
+                driver.chmod(0o700)
+            subprocess.run([sys.executable, script, "--driver", root / "new",
+                            "--reference-driver", root / "base", "--lists", manifest,
+                            "--out", root, "--threads", "1", "--trials", "2",
+                            "--updates", "0"], check=True, capture_output=True)
+            with (root / "comparisons.csv").open() as stream:
+                row = next(csv.DictReader(stream))
+                self.assertEqual(row["baseline"], "reference")
+                self.assertEqual(float(row["speedup"]), 2.0)
+
     def test_timeout_preserves_first_solution(self):
         command = [sys.executable, "-c",
                    'import time; print("STEP,0,2,1e-15,ok,0", flush=True); time.sleep(10)']

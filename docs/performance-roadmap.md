@@ -4,7 +4,9 @@ CKTSO 是主对照。首要实验场景是同一稀疏结构反复改变数值�
 
 ## 0. 从一张任务卡开始
 
-**先执行 A01。** 在 [H1-006](experiments/H1-006/README.md) 中，基线为 `ff015c6`，1T、dev、三轮配对。仅试 AMO2 使首次加十次更新整体快 1.331×，但更新段降到 0.957×，aft02 降到 0.664×。该改动保留为诊断对照，默认算法不变。下文的 2.149× 来自另一套历史 CKTSO 实验，线程数和样本不同，两者不能相乘。
+**本轮进度**　[H1-007](experiments/H1-007/README.md) 已完成版本配对、可选串行排序和只求解模式的初步验证。dev 三轮相对 f01f23c 分别为 1.270× 和 2.248×。两种契约分开计分。下一轮优先 M01，直接法仍需减少数值工作。
+
+**复习任务 A01。** 在 [H1-006](experiments/H1-006/README.md) 中，基线为 `ff015c6`，1T、dev、三轮配对。仅试 AMO2 使首次加十次更新整体快 1.331×，但更新段降到 0.957×，aft02 降到 0.664×。该改动保留为诊断对照，默认算法不变。下文的 2.149× 来自另一套历史 CKTSO 实验，线程数和样本不同，两者不能相乘。
 
 ### 给 Luna 的交接方法
 
@@ -50,7 +52,7 @@ make -C benchmarks workflow-solve \
   BENCH_ARGS="--lists $DATA/dev.list --threads 1 --trials 3 --updates 10 --out ../build/luna/dev-base"
 ```
 
-**以下是 V01、R02、V03 完成后的接口约定。** 当前标准程序还没有 `--reference-driver` 和 `--quality`。先用相同的已冻结 worker 分别链接基线与候选静态库，分别指定两个二进制路径。基线库来自 ff015c6，候选库来自冻结补丁。用独立的 BUILD 目录防止旧对象污染。先确认默认宏、候选宏和实际链接文件。示例为 V04 的一个批次，需在仓库根目录设置 DATA、BASE_DRIVER、NEW_DRIVER、CKTSO_LIB、OUT。
+**以下是 V01、R02、V03 完成后的接口约定。** V01 的 `--reference-driver` 已可用。R02 的 `--quality` 仍待实现。先用相同的已冻结 worker 分别链接基线与候选静态库，分别指定两个二进制路径。基线库来自 ff015c6，候选库来自冻结补丁。用独立的 BUILD 目录防止旧对象污染。先确认默认宏、候选宏和实际链接文件。示例为 V04 的一个批次，需在仓库根目录设置 DATA、BASE_DRIVER、NEW_DRIVER、CKTSO_LIB、OUT。
 
 ```sh
 T=1

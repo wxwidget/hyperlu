@@ -3,6 +3,7 @@
 #include "hyperlu.h"
 #include "mm_loader.h"
 #include "cktso_loader.h"
+#include "correction.h"
 
 static int numeric(void *solver, bool cktso, const double *ax, int threads, bool reuse)
 {
@@ -13,7 +14,7 @@ static int numeric(void *solver, bool cktso, const double *ax, int threads, bool
 }
 
 static bool run(SSMat *m, bool cktso, int threads, int updates, double perturb,
-                double tolerance, bool reuse)
+                double tolerance, bool reuse, bool correct)
 {
     const size_t width = m->is_cplx ? 2 : 1;
     const size_t count = (size_t)m->n * width;
@@ -23,6 +24,7 @@ static bool run(SSMat *m, bool cktso, int threads, int updates, double perturb,
     double *x = malloc(count * sizeof(*x));
     _uint_t *ap = NULL, *ai = NULL;
     void *solver = NULL;
+    double *history = NULL;
     int rc = -1;
     const char *stage = "allocation";
     if (!ax || !rhs || !x) goto done;
@@ -39,6 +41,12 @@ static bool run(SSMat *m, bool cktso, int threads, int updates, double perturb,
 
     for (size_t k = 0; k < count; ++k) x[k] = NAN;
     double start = ss_now_sec();
+    bool attempt = correct;
+    if (correct)
+    {
+        history = calloc(count, 3 * sizeof(double));
+        if (!history) goto done;
+    }
     stage = "initialize";
     if (cktso)
         rc = c_create(&solver, NULL, NULL);
@@ -76,18 +84,34 @@ static bool run(SSMat *m, bool cktso, int threads, int updates, double perturb,
                 for (size_t k = 0; k < width; ++k)
                     ax[p * width + k] = scale * m->ax[p * width + k];
             }
-            for (size_t k = 0; k < count; ++k) x[k] = NAN;
+            if (!correct) for (size_t k = 0; k < count; ++k) x[k] = NAN;
             start = ss_now_sec();
         }
-        stage = step && reuse ? "refactor" : "factor";
-        rc = numeric(solver, cktso, ax, threads, step && reuse);
-        if (!rc)
+        int corrections = -1;
+        if (attempt && step)
         {
-            stage = "solve";
-            rc = cktso ? c_solve(solver, rhs, x, threads == 1, false)
-                       : HyperLU_Solve(solver, rhs, x);
+            corrections = try_correction(solver, &current, rhs, x, history, history + 2 * count,
+                                         step, tolerance);
+            if (corrections < 0) attempt = false;
+        }
+        else if (correct && step)
+        {
+            corrections = -2;
+            reuse = true;
+        }
+        if (corrections < 0)
+        {
+            stage = step && reuse ? "refactor" : "factor";
+            rc = numeric(solver, cktso, ax, threads, step && reuse);
+            if (!rc)
+            {
+                stage = "solve";
+                rc = cktso ? c_solve(solver, rhs, x, threads == 1, false)
+                           : HyperLU_Solve(solver, rhs, x);
+            }
         }
         double ms = 1000 * (ss_now_sec() - start);
+        if (correct && step) fprintf(stderr, "CORRECTION,%d,%d\n", step, corrections);
         double residual = NAN;
         if (!rc)
         {
@@ -111,6 +135,7 @@ done:
         if (cktso) c_destroy(solver);
         else HyperLU_Free(solver);
     }
+    free(history);
     free(ap); free(ai); free(ax); free(rhs); free(x);
     return !rc;
 }
@@ -122,7 +147,8 @@ int main(int argc, char **argv)
     if ((cktso && argc != 9) || (!cktso && (argc != 8 || strcmp(argv[1], "hyperlu"))))
         return 2;
     bool reuse = !strcmp(argv[7], "refactor");
-    if (!reuse && strcmp(argv[7], "factor")) return 2;
+    bool correct = !cktso && !strcmp(argv[7], "correct");
+    if (!reuse && !correct && strcmp(argv[7], "factor")) return 2;
     if (cktso && load_cktso(argv[8])) return 3;
 
     FILE *list = fopen(argv[2], "r");
@@ -134,7 +160,7 @@ int main(int argc, char **argv)
     fclose(list);
     SSMat matrix;
     if (!read_case || ss_load_mtx(path, name, category, difficulty, &matrix)) return 4;
-    bool ok = run(&matrix, cktso, atoi(argv[3]), atoi(argv[4]), atof(argv[5]), atof(argv[6]), reuse);
+    bool ok = run(&matrix, cktso, atoi(argv[3]), atoi(argv[4]), atof(argv[5]), atof(argv[6]), reuse, correct);
     ss_free_mat(&matrix);
     return ok ? 0 : 1;
 }
