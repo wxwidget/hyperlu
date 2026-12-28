@@ -1,0 +1,159 @@
+--- a/hyperlu_api.c
++++ b/hyperlu_api.c
+@@ -224,6 +224,89 @@
+         *out_csr_ax = ctx->ax_work;
+     }
+     return HYPERLU_OK;
++}
++
++typedef struct
++{
++    _uint_t first, n;
++    _uint_t *vertices, *ap, *ai;
++} ReducedOrderGraph;
++
++static ReducedOrderGraph order_low_degree_core(_uint_t n, const _uint_t *ap,
++                                              const _uint_t *ai, _uint_t *perm)
++{
++    ReducedOrderGraph graph = {0};
++    if (n < 256 || (size_t)ap[n] > 24 * (size_t)n)
++        return graph;
++    _uint_t keep = 0;
++    for (_uint_t k = 0; k < n; ++k)
++        keep += ap[k + 1] - ap[k] > 2;
++    if (keep == 0 || n - keep < (n + 7) / 8)
++        return graph;
++
++    _uint_t *vertices = malloc((size_t)keep * sizeof(*vertices));
++    _uint_t *inv = malloc((size_t)n * sizeof(*inv));
++    unsigned char *visited = calloc(n, sizeof(*visited));
++    _uint_t *ptr = malloc(((size_t)keep + 1) * sizeof(*ptr));
++    _uint_t *cols = malloc(((size_t)ap[n] + 1) * sizeof(*cols));
++    _uint_t *core_ap = NULL, *core_ai = NULL;
++    if (vertices && inv && visited && ptr && cols)
++    {
++        for (_uint_t k = 0, fill = 0; k < n; ++k)
++        {
++            inv[k] = HYPERLU_EMPTY;
++            if (ap[k + 1] - ap[k] > 2)
++            {
++                inv[k] = fill;
++                vertices[fill++] = k;
++            }
++        }
++        _uint_t first = 0, count = 0;
++        ptr[0] = 0;
++        for (_uint_t k = 0; k < keep; ++k)
++        {
++            _uint_t start = vertices[k];
++            for (_uint_t p = ap[start]; p < ap[start + 1]; ++p)
++            {
++                _uint_t node = ai[p];
++                if (inv[node] != HYPERLU_EMPTY)
++                {
++                    if (node > start) cols[count++] = inv[node];
++                    continue;
++                }
++                if (visited[node]) continue;
++                /* Eliminate successive internal vertices of this path. Add
++                 * the endpoint edge only if the path connects distinct hubs. */
++                _uint_t prev = start;
++                while (inv[node] == HYPERLU_EMPTY)
++                {
++                    visited[node] = 1;
++                    perm[first++] = node;
++                    _uint_t lo = ap[node], hi = ap[node + 1];
++                    if (hi - lo == 1) break;
++                    _uint_t next = ai[lo] == prev ? ai[lo + 1] : ai[lo];
++                    prev = node;
++                    node = next;
++                }
++                if (node != start && inv[node] != HYPERLU_EMPTY)
++                    cols[count++] = inv[node];
++            }
++            ptr[k + 1] = count;
++        }
++        /* Components without a hub consist only of paths, cycles or isolated
++         * vertices. Their elimination produces no edge in the core. */
++        for (_uint_t k = 0; k < n; ++k)
++            if (inv[k] == HYPERLU_EMPTY && !visited[k])
++                perm[first++] = k;
++        if (first == n - keep &&
++            hyperlu_build_sym_pattern(keep, ptr, cols, NULL, NULL, &core_ap, &core_ai) == HYPERLU_OK)
++        {
++            graph = (ReducedOrderGraph){first, keep, vertices, core_ap, core_ai};
++            vertices = NULL;
++        }
++    }
++    free(vertices); free(inv); free(visited); free(ptr); free(cols);
++    return graph;
+ }
+ 
+ int HyperLU_Analyze(
+@@ -693,8 +776,12 @@
+                 for (c = 0; c < n_cands; ++c) cands[c].method = cand_methods[off_c + c];
+             }
+ 
+-            ctx->par_sym_ap = sym_ap;
+-            ctx->par_sym_ai = sym_ai;
++            ReducedOrderGraph graph = order_low_degree_core(n, sym_ap, sym_ai, ord_perm);
++            if (graph.first && getenv("HYPERLU_PEEL_LOG"))
++                fprintf(stderr, "PEEL,%u,%u,%u,%u\n", n, graph.first, sym_ap[n], graph.ap[graph.n]);
++            ctx->par_sym_ap = graph.first ? graph.ap : sym_ap;
++            ctx->par_sym_ai = graph.first ? graph.ai : sym_ai;
++            if (graph.first) ctx->n = graph.n;
+             ctx->par_mat_ap = ctx->a_ap;
+             ctx->par_mat_ai = ctx->a_ai;
+             ctx->par_dense_thresh = dense_thresh;
+@@ -719,6 +806,9 @@
+                     hyperlu_run_ordering_candidate(ctx, &cands[c]);
+             }
+ 
++            ctx->n = n;
++            ctx->par_sym_ap = sym_ap;
++            ctx->par_sym_ai = sym_ai;
+             for (c = 0; c < n_cands; ++c)
+             {
+                 if (cands[c].status != HYPERLU_OK || !cands[c].perm) continue;
+@@ -736,13 +826,34 @@
+ 
+             if (best_c >= 0)
+             {
+-                memcpy(ord_perm, cands[best_c].perm, (size_t)n * sizeof(_uint_t));
+-                chosen_ord = cands[best_c].method;
+-                best_etree_h = cands[best_c].etree_height;
+-                best_flops = cands[best_c].pred_flops;
+-                best_nnz = cands[best_c].pred_nnz;
+-            }
+-            else
++                if (graph.first)
++                {
++                    for (_uint_t k = 0; k < graph.n; ++k)
++                        ord_perm[graph.first + k] = graph.vertices[cands[best_c].perm[k]];
++                    HyperluOrderCand cost;
++                    int status = n >= 2000
++                        ? hyperlu_postorder_with_cost(n, sym_ap, sym_ai, ord_perm, &cost)
++                        : hyperlu_estimate_ordering_cost(n, sym_ap, sym_ai, ord_perm,
++                                                          &cost.etree_height, &cost.pred_flops, &cost.pred_nnz);
++                    if (status == HYPERLU_OK)
++                    {
++                        best_etree_h = cost.etree_height;
++                        best_flops = cost.pred_flops;
++                        best_nnz = cost.pred_nnz;
++                    }
++                    else best_c = -1;
++                }
++                else
++                {
++                    memcpy(ord_perm, cands[best_c].perm, (size_t)n * sizeof(_uint_t));
++                    best_etree_h = cands[best_c].etree_height;
++                    best_flops = cands[best_c].pred_flops;
++                    best_nnz = cands[best_c].pred_nnz;
++                }
++                if (best_c >= 0) chosen_ord = cands[best_c].method;
++            }
++            free(graph.vertices); free(graph.ap); free(graph.ai);
++            if (best_c < 0)
+             {
+                 for (i = 0; i < n; ++i) ord_perm[i] = (_uint_t)i;
+                 chosen_ord = ORDERING_NATURAL;

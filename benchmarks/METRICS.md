@@ -100,3 +100,31 @@ CSV,solver,name,cat,diff,is_c,n,nnz,ord,ana_ms,f1_ms,r1_ms,f4_ms,r4_ms,sol_ms,nn
 PARDISO 适配器使用 LP64 C 接口、零起始 CSR，以及非对称实数和复数矩阵类型 11 和 13。每个矩阵分别以请求 1 线程和 4 线程建立独立实例。计时阶段对应 phase 11（Analyze）、phase 22（F1/F4）、phase 33（Solve）。Analyze 和单右端项 Solve 取四线程配置结果。关闭动态线程调整，并将迭代改进步数设为零。两个配置都用与其他适配器相同的右端项检查相对残差。
 
 重复 phase 22 测的是复用符号分析后的常规数值分解。适配器将 R1/R4 标记为缺失，因为这里没有测量独立的固定主元快速重分解操作。报告对这两项显示零个有效配对。参见 [Intel oneMKL PARDISO 接口说明](https://www.intel.com/content/www/us/en/docs/onemkl/developer-reference-c/latest/pardiso.html)。
+
+## 完整求解工作负载
+
+`bench_workload.c` 测量首次求解和连续十次数值更新，单位为毫秒。首次耗时从创建实例开始，包含 Analyze、请求四线程时创建线程池、Factorize 和第一次 Solve。后续耗时累计十次 ReFactorize 与紧接的 Solve，每次都改变矩阵数值并保持非零模式。总耗时是两段之和。读文件、输入准备、修改系数和残差检查不计时。每次求解都检查相对残差 < 1e-8，任何一次失败都使该次工作负载失效。
+
+`run_workload.py` 使用独立进程交替测量两个 HyperLU 构建。每个矩阵取配对时间比的中位数，再按组求几何平均。原始 CSV 保留失败和超时。命令中的两个可执行文件均从同一份驱动编译。
+
+```sh
+cc -O3 -Iinclude benchmarks/bench_workload.c build/libhyperlu.a -pthread -lm -o build/workload-current
+python3 benchmarks/run_workload.py build/workload-base build/workload-current \
+    benchmarks/data/dev.list benchmarks/data/heldout.list benchmarks/data/blind.list \
+    --threads 1 --trials 3 --output build/workload.csv
+```
+
+## 标准工作负载评测
+
+一次调用评测多个矩阵清单、多个线程数与一种更新策略。以下命令从仓库根目录运行。评测程序路径与报告目录可配置，矩阵清单采用现有的五列格式。
+
+```sh
+make -C benchmarks workflow-solve BENCH_ARGS='--lists data/dev.list data/heldout.list data/blind.list --cktso-lib /path/to/libcktso.so --threads 1 2 4 --trials 3 --updates 10 --out ../build/workflow'
+```
+
+- 可选参数为 `--cktso-cwd`（授权文件目录，默认为库所在目录）、`--timeout`（每个进程的秒数，默认 90）、`--residual`（相对 2 范数残差门槛，默认 1e-8）和 `--perturb`（系数微扰，默认 1e-6）。省略 CKTSO 库可只测 HyperLU。默认线程为 1、2、4，每组一轮，十次更新。清单内的相对路径优先以清单目录解析，也支持已有的相对工作目录路径。
+- `first` 测量实例创建、线程准备、Analyze、Factorize 与 Solve。HyperLU 在 1 线程使用串行排序，其他线程设置先创建对应线程池，再 Analyze。CKTSO 将线程请求交给 Analyze。数值内核可能自动使用更少线程。多线程倍率反映完整配置变化，包含排序策略和线程开销。
+- `updates` 累计后续 N 次求解，每次用原值乘以 `1 + perturb × step × (1 + entry_index % 7)`。CSR 结构与右端项保持固定。默认 `--update-mode refactor` 调用 ReFactorize 与 Solve。用 `--update-mode factor` 可单独比较保留分析但重做数值分解的路径，每步调用 Factorize 与 Solve。用 `--updates 0` 只测首次求解。
+- `complete` 是首次加全部更新的累计计时。读取输入、生成微扰和残差计算不计入耗时。首次及每次更新都验证残差。一次更新失败即终止该进程的后续更新。首次结果会提前写出，即使该进程之后超时，已验证的首次求解仍进入首次成功率。
+- 成功率按矩阵数计算，每个矩阵在指定模式、求解器和线程设置下必须通过所有重复轮次。分母始终为输入清单中的矩阵数。速度比只用双方全部轮次都通过的矩阵，逐矩阵取各轮时间比的中位数，再求组内几何平均。线程扩展性使用同一求解器的最低指定线程数作为基线，与各更高设置使用同一成功配对规则。
+- 输出包含 `report.md`、`coverage.csv`、`comparisons.csv`、`runs.csv`、`steps.csv`、`config.json` 与 `stderr.log`。前两张 CSV 汇总每组成功率与速度比；运行和步骤表的耗时单位为毫秒。超时、残差失败和库 API 返回码均保留在原始记录。汇总表有有效配对数，便于发现较快结果是否伴随覆盖下降。

@@ -592,3 +592,31 @@ int hyperlu_parallel_dispatch(HyperLUContext *ctx, HyperluJobType job)
 
     return ctx->par_error;
 }
+
+int hyperlu_decide_threads(HyperLUContext *ctx, int req_threads, int is_refac)
+{
+    int use_t;
+    if (!ctx->threads_created || ctx->pool_size <= 1) return 1;
+    if (req_threads == 1) return 1;
+    if (req_threads <= 0 || req_threads > ctx->pool_size) use_t = ctx->pool_size;
+    else use_t = req_threads;
+
+    /* Automatic serial/parallel control (cfg[13] != 0):
+     * avoid thread wakeup/barrier overhead on very small matrices.
+     * Note: stat[3] stores structural (real) flop count; complex costs ~4x more! */
+    if (ctx->cfg[13] != 0.0)
+    {
+        size_t nnz_est = is_refac ? (ctx->nnz_l + ctx->nnz_u) : ctx->nnz;
+        double fl_est = ctx->stat[3] * (ctx->is_complex ? 4.0 : 1.0);
+        double min_fl = is_refac ? 4.0e6 : 5.0e6;
+        if (ctx->mf_valid && ctx->mf_is_ext && (ctx->nnz_l + ctx->nnz_u) < 400000ULL)
+            min_fl = 2.5e7;
+        if (ctx->n > 0 && ctx->stat[3] > 0.0 && (ctx->stat[3] / (double)ctx->n) < 300.0 && ctx->n < 20000)
+            min_fl = 6.0e6;
+        if (is_refac && ctx->n < 1500) return 1;
+        if (fl_est > 0.0 && fl_est < min_fl) return 1;
+        if (fl_est <= 0.0 && nnz_est < 60000) return 1;
+        if (ctx->num_levels > ctx->n / 2 && ctx->n < 2000) return 1;
+    }
+    return use_t;
+}

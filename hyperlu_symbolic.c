@@ -184,7 +184,7 @@ int hyperlu_build_etree_and_levels(HyperLUContext *ctx, _uint_t *sym_ap, _uint_t
 {
     _uint_t n = ctx->n, k;
     size_t p;
-    _uint_t *anc, *level_cnt, *pos, *col_inv_ord;
+    _uint_t *pos;
     _uint_t max_lvl = 0;
 
     if (n == 0)
@@ -194,86 +194,85 @@ int hyperlu_build_etree_and_levels(HyperLUContext *ctx, _uint_t *sym_ap, _uint_t
         return HYPERLU_OK;
     }
 
-    hyperlu_free(ctx, ctx->etree, (size_t)n * sizeof(_uint_t));
-    hyperlu_free(ctx, ctx->row_level, (size_t)n * sizeof(_uint_t));
-    hyperlu_free(ctx, ctx->level_ptr, ((size_t)n + 1) * sizeof(_uint_t));
-    hyperlu_free(ctx, ctx->level_rows, (size_t)n * sizeof(_uint_t));
-
-    ctx->etree      = (_uint_t *)hyperlu_malloc(ctx, (size_t)n * sizeof(_uint_t));
-    ctx->row_level  = (_uint_t *)hyperlu_calloc(ctx, (size_t)n, sizeof(_uint_t));
-    ctx->level_ptr  = (_uint_t *)hyperlu_calloc(ctx, (size_t)n + 1, sizeof(_uint_t));
-    ctx->level_rows = (_uint_t *)hyperlu_malloc(ctx, (size_t)n * sizeof(_uint_t));
-    anc             = (_uint_t *)malloc((size_t)n * sizeof(_uint_t));
-    col_inv_ord     = (_uint_t *)malloc((size_t)n * sizeof(_uint_t));
-    if (!ctx->etree || !ctx->row_level || !ctx->level_ptr || !ctx->level_rows ||
-        !anc || !col_inv_ord)
+    /* Analyze owns a fresh context here. Only a whole-graph winner
+     * may provide the exact tree. Other policies rebuild it below. */
+    if (!ctx->etree)
     {
-        free(anc); free(col_inv_ord);
+        ctx->etree = hyperlu_malloc(ctx, (size_t)n * sizeof(*ctx->etree));
+        _uint_t *anc = malloc((size_t)n * sizeof(*anc));
+        if (!ctx->etree || !anc)
+        {
+            free(anc);
+            return HYPERLU_ERR_OOM;
+        }
+        for (k = 0; k < n; ++k)
+        {
+            ctx->etree[k] = HYPERLU_EMPTY;
+            anc[k] = k;
+        }
+        /* Build exact etree of symmetric graph in step order */
+        for (k = 0; k < n; ++k)
+        {
+            _uint_t orig = ctx->col_perm[k];
+            if (sym_ap && sym_ai)
+            {
+                for (p = sym_ap[orig]; p < sym_ap[orig + 1]; ++p)
+                {
+                    _uint_t j = ctx->col_inv[sym_ai[p]];
+                    if (j < k)
+                    {
+                        _uint_t root = sym_uf_find(anc, j);
+                        if (root != k)
+                        {
+                            ctx->etree[root] = k;
+                            anc[root] = k;
+                        }
+                    }
+                }
+            }
+            else if (ctx->btf_active && ctx->b_ap && ctx->b_ai)
+            {
+                for (p = ctx->b_ap[k]; p < ctx->b_ap[k + 1]; ++p)
+                {
+                    _uint_t j = ctx->col_inv[ctx->b_ai[p]];
+                    if (j < k)
+                    {
+                        _uint_t root = sym_uf_find(anc, j);
+                        if (root != k)
+                        {
+                            ctx->etree[root] = k;
+                            anc[root] = k;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                _uint_t r = ctx->row_perm[k];
+                for (p = ctx->a_ap[r]; p < ctx->a_ap[r + 1]; ++p)
+                {
+                    _uint_t j = ctx->col_inv[ctx->a_ai[p]];
+                    if (j < k)
+                    {
+                        _uint_t root = sym_uf_find(anc, j);
+                        if (root != k)
+                        {
+                            ctx->etree[root] = k;
+                            anc[root] = k;
+                        }
+                    }
+                }
+            }
+        }
+
+        free(anc);
+    }
+
+    ctx->row_level = hyperlu_calloc(ctx, n, sizeof(*ctx->row_level));
+    ctx->level_ptr = hyperlu_calloc(ctx, (size_t)n + 1, sizeof(*ctx->level_ptr));
+    ctx->level_rows = hyperlu_malloc(ctx, (size_t)n * sizeof(*ctx->level_rows));
+    if (!ctx->row_level || !ctx->level_ptr || !ctx->level_rows)
         return HYPERLU_ERR_OOM;
-    }
-
-    /* Map original vertex -> elimination step k using initial col_perm */
-    for (k = 0; k < n; ++k)
-    {
-        col_inv_ord[ctx->col_perm[k]] = k;
-        ctx->etree[k] = HYPERLU_EMPTY;
-        anc[k] = k;
-    }
-
-    /* Build exact etree of symmetric graph in step order */
-    for (k = 0; k < n; ++k)
-    {
-        _uint_t orig = ctx->col_perm[k];
-        if (sym_ap && sym_ai)
-        {
-            for (p = sym_ap[orig]; p < sym_ap[orig + 1]; ++p)
-            {
-                _uint_t j = col_inv_ord[sym_ai[p]];
-                if (j < k)
-                {
-                    _uint_t root = sym_uf_find(anc, j);
-                    if (root != k)
-                    {
-                        ctx->etree[root] = k;
-                        anc[root] = k;
-                    }
-                }
-            }
-        }
-        else if (ctx->btf_active && ctx->b_ap && ctx->b_ai)
-        {
-            for (p = ctx->b_ap[k]; p < ctx->b_ap[k + 1]; ++p)
-            {
-                _uint_t j = col_inv_ord[ctx->b_ai[p]];
-                if (j < k)
-                {
-                    _uint_t root = sym_uf_find(anc, j);
-                    if (root != k)
-                    {
-                        ctx->etree[root] = k;
-                        anc[root] = k;
-                    }
-                }
-            }
-        }
-        else
-        {
-            _uint_t r = ctx->row_perm[k];
-            for (p = ctx->a_ap[r]; p < ctx->a_ap[r + 1]; ++p)
-            {
-                _uint_t j = col_inv_ord[ctx->a_ai[p]];
-                if (j < k)
-                {
-                    _uint_t root = sym_uf_find(anc, j);
-                    if (root != k)
-                    {
-                        ctx->etree[root] = k;
-                        anc[root] = k;
-                    }
-                }
-            }
-        }
-    }
 
     /* Topological levels from etree (level[k] = 1 + max level[child], 0 for leaves) */
     for (k = 0; k < n; ++k)
@@ -289,30 +288,17 @@ int hyperlu_build_etree_and_levels(HyperLUContext *ctx, _uint_t *sym_ap, _uint_t
     ctx->num_levels = max_lvl + 1;
     ctx->stat[5] = (double)(max_lvl + 1);
 
-    level_cnt = (_uint_t *)calloc((size_t)ctx->num_levels + 1, sizeof(_uint_t));
-    pos       = (_uint_t *)malloc((size_t)ctx->num_levels * sizeof(_uint_t));
-    if (!level_cnt || !pos)
-    {
-        free(anc); free(col_inv_ord); free(level_cnt); free(pos);
-        return HYPERLU_ERR_OOM;
-    }
-
-    for (k = 0; k < n; ++k) level_cnt[ctx->row_level[k]]++;
-    ctx->level_ptr[0] = 0;
+    /* Count directly into the next boundary, then prefix-sum in place. */
+    pos = malloc((size_t)ctx->num_levels * sizeof(*pos));
+    if (!pos) return HYPERLU_ERR_OOM;
+    for (k = 0; k < n; ++k) ++ctx->level_ptr[ctx->row_level[k] + 1];
     for (k = 0; k < ctx->num_levels; ++k)
     {
-        ctx->level_ptr[k + 1] = ctx->level_ptr[k] + level_cnt[k];
         pos[k] = ctx->level_ptr[k];
+        ctx->level_ptr[k + 1] += ctx->level_ptr[k];
     }
     for (k = 0; k < n; ++k)
-    {
-        _uint_t lv = ctx->row_level[k];
-        ctx->level_rows[pos[lv]++] = k;
-    }
-
-    free(anc);
-    free(col_inv_ord);
-    free(level_cnt);
+        ctx->level_rows[pos[ctx->row_level[k]]++] = k;
     free(pos);
     return HYPERLU_OK;
 }
@@ -1175,18 +1161,26 @@ static int build_symmetric_upper(const HyperLUContext *ctx, SymbolicUpper *upper
  * rows together describe the same symmetric envelope used for factorization. */
 static int build_envelope_transpose(const HyperLUContext *ctx, size_t mismatch,
                                     _uint_t *counts, _uint_t *mark,
-                                    _uint_t **out_ap, _uint_t **out_ai)
+                                    _uint_t **out_ap, _uint_t **out_ai, int *expanded)
 {
     _uint_t n = ctx->n;
     int infer_symmetry = mismatch == SIZE_MAX;
     size_t lower = 0;
     double tolerance = 0.0;
+    /* HyperLU heuristic for complex envelopes, archived in
+     * docs/experiments/H1-001/baseline.patch. The density estimate only
+     * admits a trial. hyperlu_symbolic_lu_static checks actual fill and
+     * falls back to asymmetric symbolic LU if the expanded budget fails. */
+    int wide = ctx->is_complex && n >= 3000 && ctx->stat[4] > 0.0 &&
+               ctx->stat[3] >= 70.0 * ctx->stat[4];
+    double fraction = wide ? 1.1 : 0.05;
     if (!infer_symmetry)
     {
         /* Analyze already built the undirected union on the matched graph. */
         if (mismatch == 0) return HYPERLU_OK;
-        tolerance = 0.05 * (double)(ctx->nnz - n + 1);
+        tolerance = fraction * (double)(ctx->nnz - n + 1);
         if ((double)mismatch > tolerance) return HYPERLU_ERR_ARGUMENT;
+        *expanded = (double)mismatch > 0.05 * (double)(ctx->nnz - n + 1);
     }
 
     memset(counts, 0, (size_t)n * sizeof(*counts));
@@ -1206,8 +1200,9 @@ static int build_envelope_transpose(const HyperLUContext *ctx, size_t mismatch,
     {
         size_t upper = off_diag - lower;
         size_t unbalanced = lower > upper ? lower - upper : upper - lower;
-        tolerance = 0.05 * (double)(off_diag + 1);
+        tolerance = fraction * (double)(off_diag + 1);
         if ((double)unbalanced > tolerance) return HYPERLU_ERR_ARGUMENT;
+        *expanded = (double)unbalanced > 0.05 * (double)(off_diag + 1);
     }
 
     _uint_t *ap = malloc(((size_t)n + 1) * sizeof(*ap));
@@ -1246,6 +1241,7 @@ static int build_envelope_transpose(const HyperLUContext *ctx, size_t mismatch,
                 common += mark[ai[p]] == k + 1;
         }
         mismatch = off_diag - 2 * common;
+        *expanded |= (double)mismatch > 0.05 * (double)(off_diag + 1);
         if (mismatch == 0 || (double)mismatch > tolerance)
         {
             free(ap);
@@ -1302,14 +1298,24 @@ int hyperlu_symbolic_lu_static(HyperLUContext *ctx, size_t sym_mismatch)
     if (ctx->etree)
     {
         _uint_t *transpose_ap = NULL, *transpose_ai = NULL;
+        int expanded = 0;
         int rc = build_envelope_transpose(ctx, sym_mismatch, u_list, flag,
-                                          &transpose_ap, &transpose_ai);
+                                          &transpose_ap, &transpose_ai, &expanded);
         if (rc == HYPERLU_OK)
         {
             SymbolicUpper upper = {u_ap, u_ai, u_cap, 0};
             SymmetricFillWork work = {flag, stack, dfs_pos, xi, u_list};
+            size_t envelope_limit = max_entries + n;
+            if (expanded)
+            {
+                /* The score counts both strict triangles, excluding the diagonal. */
+                double budget = 0.60 * ctx->stat[4] + n;
+                if (budget < envelope_limit) envelope_limit = (size_t)budget;
+            }
             rc = build_symmetric_upper(ctx, &upper, &work, transpose_ap, transpose_ai,
                                        max_entries + n);
+            if (rc == HYPERLU_OK && upper.used > envelope_limit)
+                rc = HYPERLU_ERR_ARGUMENT;
             u_ai = upper.ai;
             u_cap = upper.capacity;
             if (rc == HYPERLU_OK && upper.used - n > l_cap)
@@ -1619,4 +1625,12 @@ void hyperlu_btf_update_f_values(HyperLUContext *ctx, const _double_t *ax)
             }
         }
     }
+}
+
+/* Layer 4. A failed optional static plan leaves dynamic pivoting available. */
+void hyperlu_prepare_numeric_plan(HyperLUContext *ctx, size_t sym_mismatch)
+{
+    if (ctx->n && (int)ctx->cfg[3] != ORDERING_NATURAL && ctx->stat[4] <= 120000000.0)
+        if (hyperlu_symbolic_lu_static(ctx, sym_mismatch) != HYPERLU_OK)
+            ctx->has_sym_lu = 0;
 }

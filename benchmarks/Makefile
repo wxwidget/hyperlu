@@ -25,7 +25,7 @@ bench_hyperlu: bench_hyperlu.c mm_loader.h $(LIB_DIR)/build/libhyperlu.a
 bench_suitesparse: bench_suitesparse.c mm_loader.h
 	$(CC) -O3 $< -o $@ -lklu -lumfpack -lamd -lcolamd -lbtf -lcholmod -lsuitesparseconfig -lblas -lm
 
-bench_cktso: bench_cktso.c mm_loader.h
+bench_cktso: bench_cktso.c mm_loader.h cktso_loader.h
 	$(CC) -O3 $< -o $@ -ldl -lm
 
 bench_scaling: bench_scaling.c mm_loader.h $(LIB_DIR)/build/libhyperlu.a
@@ -107,3 +107,13 @@ workflow-cktso: bench_hyperlu bench_cktso
 
 clean:
 	rm -f bench_pardiso bench_nicslu bench_hyperlu bench_suitesparse bench_cktso bench_scaling
+
+WORKFLOW_DRIVER ?= ../build/bench_solver_workflow
+BENCH_ARGS ?=
+.PHONY: workflow-solve
+workflow-solve: $(WORKFLOW_DRIVER)
+	python3 solver_workflow.py --driver "$(WORKFLOW_DRIVER)" $(BENCH_ARGS)
+
+$(WORKFLOW_DRIVER): bench_solver_workflow.c mm_loader.h cktso_loader.h $(LIB_DIR)/build/libhyperlu.a
+	@mkdir -p $(dir $@)
+	$(CC) -O3 -I$(INC_DIR) $< $(LIB_DIR)/build/libhyperlu.a -o $@ -pthread -ldl -lm

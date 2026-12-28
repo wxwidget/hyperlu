@@ -4,6 +4,8 @@ Cite HyperLU as *HyperLU contributors. HyperLU, sparse direct LU solver. Version
 
 ## Algorithms
 
+- Liu, J. W. H. (1990). The role of elimination trees in sparse factorization. *SIAM Journal on Matrix Analysis and Applications*, 11(1), 134–172. [DOI](https://doi.org/10.1137/0611010) · [Tree renumbering and ownership in HyperLU](docs/experiments/H1-004/README.md)
+
 - Gilbert, J. R., and Peierls, T. (1988). Sparse partial pivoting in time proportional to arithmetic operations. *SIAM Journal on Scientific and Statistical Computing*, 9(5), 862–874. [DOI](https://doi.org/10.1137/0909058)
 - Amestoy, P. R., Davis, T. A., and Duff, I. S. (1996). An approximate minimum degree ordering algorithm. *SIAM Journal on Matrix Analysis and Applications*, 17(4), 886–905. [DOI](https://doi.org/10.1137/S0895479894278952)
 - Davis, T. A., and Duff, I. S. (1997). An unsymmetric-pattern multifrontal method for sparse LU factorization. *SIAM Journal on Matrix Analysis and Applications*, 18(1), 140–158. [DOI](https://doi.org/10.1137/S0895479894246905)

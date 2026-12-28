@@ -1,0 +1,53 @@
+name: Build and test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: portable
+            task: check
+            options: OPT_FMA=
+          - name: index64
+            task: check-int64
+            options: OPT_FMA=
+          - name: avx2
+            task: check
+            options: OPT_FMA="-mavx2 -mfma"
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run tests
+        run: make -j2 ${{ matrix.task }} ${{ matrix.options }}
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: AddressSanitizer and UndefinedBehaviorSanitizer
+        run: |
+          make -j2 check OPT_FMA= \
+            CFLAGS="-O1 -g -fPIC -Wall -Wextra -std=gnu11 -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-pthread -lm -fsanitize=address,undefined -no-pie"
+
+  api-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate API reference
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen
+          make docs
+          test -s build/api-docs/html/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-reference
+          path: build/api-docs/html/

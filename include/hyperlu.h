@@ -6,6 +6,10 @@ Copyrighted by NICS Laboratory, Tsinghua University and Xiaoming Chen
 HYPERLU is a parallel sparse solver designed for MNA-based SPICE simulation problems.
 */
 
+/** @file hyperlu.h
+ * @brief Public sparse direct solver interface.
+ */
+
 #ifndef __HYPERLU__
 #define __HYPERLU__
 
@@ -353,10 +357,15 @@ typedef _handle_t IHyperLU;
 extern "C" {
 #endif
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_Initialize: creates solver handle and initializes internal data                           */
-/*-------------------------------------------------------------------------------------------------*/
-/*Initializes configurations and checks license.*/
+/**
+ * @brief Create an independent solver instance with default settings.
+ * @param[out] inst Receives the handle on success.
+ * @param[out] cfg Optional pointer to the writable configuration array.
+ * @param[out] stat Optional pointer to the read-only statistics array.
+ * @param[out] last_err Optional pointer to solver-owned diagnostic storage.
+ * @return Zero on success or a negative error code.
+ * @note The returned arrays and diagnostic storage are valid until HyperLU_Free().
+ */
 int HyperLU_Initialize
 (
 	__OUT IHyperLU *inst,			/*returns pointer of solver handle*/
@@ -365,18 +374,31 @@ int HyperLU_Initialize
 	__OUT const char **last_err		/*returns last error pointer (can be NULL)*/
 );
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_Free: frees all internal data and destroys solver handle                                  */
-/*-------------------------------------------------------------------------------------------------*/
-/*Must call this routine at last, otherwise memory leaks.*/
+/**
+ * @brief Release the solver, its factors, and any worker threads.
+ * @param[in] inst Solver handle from HyperLU_Initialize().
+ * @return Zero on success or a negative error code.
+ */
 int HyperLU_Free
 (
 	__IN IHyperLU inst
 );
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_Analyze: orders, pivots and scales the matrix                                             */
-/*-------------------------------------------------------------------------------------------------*/
+/**
+ * @brief Order a square sparse matrix and prepare its symbolic representation.
+ * @param[in] inst Initialized solver handle.
+ * @param[in] n Number of rows and columns.
+ * @param[in] ax Matrix values in the order of @p ai. Complex entries are interleaved.
+ * @param[in] ai Zero-based column indices for CSR or row indices for CSC.
+ * @param[in] ap CSR row or CSC column offsets, length n+1, starting at zero.
+ * @param[in] mtype Selects CSR or CSC and real or complex values.
+ * @param[in,out] row_perm Optional row permutation, read in user-ordering mode.
+ * @param[in,out] col_perm Optional column permutation, read in user-ordering mode.
+ * @param[out] row_scale Optional length-n row scaling output.
+ * @param[out] col_scale Optional length-n column scaling output.
+ * @return Zero on success or a negative error code.
+ * @note Analyze replaces the previous analysis. Factorize before solving.
+ */
 int HyperLU_Analyze
 (
 	__IN IHyperLU inst,
@@ -391,9 +413,12 @@ int HyperLU_Analyze
 	__OUT _double_t col_scale[]		/*length n, outputs column scaling vector (can be NULL)*/
 );
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_CreateThreads: creates threads                                                            */
-/*-------------------------------------------------------------------------------------------------*/
+/**
+ * @brief Create a reusable worker pool for this handle.
+ * @param[in] inst Initialized solver handle.
+ * @param[in] threads Requested pool size. Zero selects the online CPU count.
+ * @return Zero on success, a positive warning for an existing pool, or a negative error code.
+ */
 int HyperLU_CreateThreads
 (
 	__IN IHyperLU inst,
@@ -421,9 +446,15 @@ int HyperLU_DestroyThreads
 	__IN IHyperLU inst
 );
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_Factorize: factorizes the matrix with partial pivoting                                    */
-/*-------------------------------------------------------------------------------------------------*/
+/**
+ * @brief Compute numerical LU factors for the analyzed sparsity pattern.
+ * @param[in] inst Handle with successful analysis.
+ * @param[in] ax Values in the original Analyze storage format and entry order.
+ * @param[in] threads Requested worker count. Zero selects the current pool size.
+ * @return Zero on success or a negative error code.
+ * @note Automatic thread control may select fewer workers. A failed factorization
+ * does not provide a solution for the input values.
+ */
 int HyperLU_Factorize
 (
 	__IN IHyperLU inst,
@@ -431,10 +462,15 @@ int HyperLU_Factorize
 	__IN int threads				/*# of threads. Set 0 to use all created threads*/
 );
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_ReFactorize: refactorizes the matrix without partial pivoting                             */
-/*-------------------------------------------------------------------------------------------------*/
-/*Uses same pivoting order as HyperLU_Factorize*/
+/**
+ * @brief Update numerical factors while reusing the analyzed pattern.
+ * @param[in] inst Handle with valid factors for the same pattern.
+ * @param[in] ax Updated values in the original Analyze order and format.
+ * @param[in] threads Requested worker count. Zero selects the current pool size.
+ * @return Zero on success or a negative error code.
+ * @note This path reuses the existing structural plan and can fail on changed pivots.
+ * If it fails, rebuild the factors before solving. Check the updated system residual.
+ */
 int HyperLU_ReFactorize
 (
 	__IN IHyperLU inst,
@@ -442,9 +478,15 @@ int HyperLU_ReFactorize
 	__IN int threads				/*# of threads. Set 0 to use all created threads*/
 );
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_Solve: forward/backward substitutions                                                     */
-/*-------------------------------------------------------------------------------------------------*/
+/**
+ * @brief Solve a single right-hand side using the current numerical factors.
+ * @param[in] inst Handle with valid numerical factors.
+ * @param[in,out] b RHS of length n, or 2n doubles for a complex system.
+ * @param[out] x Output of the same length. Pass NULL to overwrite @p b in place.
+ * @return Zero on success or a negative error code.
+ * @note For separate output use disjoint buffers. Validate numerical error
+ * against the original matrix when your application has a residual tolerance.
+ */
 int HyperLU_Solve
 (
 	__IN IHyperLU inst,
@@ -554,9 +596,15 @@ int HyperLU_DrawFactors
 	__IN int size					/*output image width/height*/
 );
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_FactorizeMatrix (high level routine): factor or refactor                                  */
-/*-------------------------------------------------------------------------------------------------*/
+/**
+ * @brief Factor or refactor the analyzed matrix using the configured policy.
+ * @param[in] inst Handle with successful analysis.
+ * @param[in] ax Values in the original Analyze order and format.
+ * @param[in] threads Requested worker count. Zero selects the current pool size.
+ * @return Zero on success or a negative error code.
+ * @note The routine can retry with full factorization after a numerical singularity
+ * or abnormal value during refactorization. This retry uses return codes.
+ */
 int HyperLU_FactorizeMatrix
 (
 	__IN IHyperLU inst,
@@ -564,9 +612,16 @@ int HyperLU_FactorizeMatrix
 	__IN int threads				/*# of threads. Set 0 to use all created threads*/
 );
 
-/*-------------------------------------------------------------------------------------------------*/
-/*HyperLU_SolveAndRefine (high level routine): solves and refines the solution                      */
-/*-------------------------------------------------------------------------------------------------*/
+/**
+ * @brief Solve and perform iterative refinement against the supplied values.
+ * @param[in] inst Handle with valid numerical factors.
+ * @param[in] ax Matrix values corresponding to those factors.
+ * @param[in] b Original RHS. For complex input use interleaved components.
+ * @param[out] x Separate solution buffer of the same length as @p b.
+ * @return Zero on success or a negative error code.
+ * @note A successful return indicates completion. Validate the residual
+ * against your application's error tolerance.
+ */
 int HyperLU_SolveAndRefine
 (
 	__IN IHyperLU inst,

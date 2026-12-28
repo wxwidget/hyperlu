@@ -435,8 +435,60 @@ int hyperlu_build_sym_pattern(
     }
 
     cnt = (_uint_t *)calloc((size_t)n, sizeof(_uint_t));
+    if (!cnt) { free(col_inv); return HYPERLU_ERR_OOM; }
+
+    /* See docs/experiments/H1-003 for the proof and paired timings.
+     * For reciprocal, strictly sorted rows the existing union
+     * emits earlier neighbors in ascending order, then the row's remaining
+     * neighbors. Verify each reverse edge once with a cursor per row.
+     * On mismatch the ordinary union below still handles unsorted inputs. */
+    if (!col_perm && ap[n] >= n)
+    {
+        int reciprocal = 1;
+        for (i = 0; i < n; ++i)
+            cnt[i] = ap[row_perm ? row_perm[i] : i];
+        for (i = 0; i < n && reciprocal; ++i)
+        {
+            _uint_t r = row_perm ? row_perm[i] : i;
+            for (p = ap[r]; p < ap[r + 1]; ++p)
+            {
+                _uint_t c = ai[p], cr = row_perm ? row_perm[c] : c;
+                if ((p > ap[r] && ai[p - 1] >= c) ||
+                    cnt[c] >= ap[cr + 1] || ai[cnt[c]] != i)
+                {
+                    reciprocal = 0;
+                    break;
+                }
+                ++cnt[c];
+            }
+        }
+        if (reciprocal)
+        {
+            sai = malloc((size_t)ap[n] * sizeof(*sai));
+            sap = malloc(((size_t)n + 1) * sizeof(*sap));
+            if (!sai || !sap)
+            {
+                free(cnt); free(sai); free(sap);
+                return HYPERLU_ERR_OOM;
+            }
+            sap[0] = 0;
+            for (i = 0; i < n; ++i)
+            {
+                _uint_t r = row_perm ? row_perm[i] : i;
+                for (p = ap[r]; p < ap[r + 1]; ++p)
+                    if (ai[p] != i) sai[total_nz++] = ai[p];
+                sap[i + 1] = (_uint_t)total_nz;
+            }
+            free(cnt);
+            *out_ap = sap;
+            *out_ai = sai;
+            return HYPERLU_OK;
+        }
+        memset(cnt, 0, (size_t)n * sizeof(*cnt));
+    }
+
     tag = (_uint_t *)calloc((size_t)n, sizeof(_uint_t));
-    if (!cnt || !tag) { free(col_inv); free(cnt); free(tag); return HYPERLU_ERR_OOM; }
+    if (!tag) { free(col_inv); free(cnt); return HYPERLU_ERR_OOM; }
 
     /* Upper bound on degree per vertex */
     for (i = 0; i < n; ++i)
@@ -815,7 +867,7 @@ static int compute_ordering(
     const _uint_t *sym_ap,
     const _uint_t *sym_ai,
     _uint_t dense_thresh,
-    _uint_t *perm, HyperluOrderCand *cost)
+    _uint_t *perm, HyperluOrderCand *cost, _uint_t **parent_out)
 {
     int counted = 0;
     _uint_t i, k, nel = 0, ndense = 0;
@@ -1416,8 +1468,30 @@ static int compute_ordering(
             }
             if (n >= 2000)
             {
-                for (k = 0; k < n; ++k) deg[k] = perm[last[k]];
+                for (k = 0; k < n; ++k)
+                {
+                    deg[k] = perm[last[k]];
+                    if (parent_out) pe[last[k]] = k;
+                }
                 memcpy(perm, deg, (size_t)n * sizeof(_uint_t));
+                /* Postorder renumbers both endpoints of each tree edge.
+                 * last[new] = old. Reuse dead workspaces for the inverse
+                 * and the result (Liu, 1990, elimination trees). */
+                if (parent_out)
+                {
+                    for (k = 0; k < n; ++k)
+                    {
+                        _uint_t old_parent = len[last[k]];
+                        deg[k] = old_parent == HYPERLU_EMPTY ? HYPERLU_EMPTY : pe[old_parent];
+                    }
+                    *parent_out = deg;
+                    deg = NULL;
+                }
+            }
+            else if (parent_out)
+            {
+                *parent_out = len;
+                len = NULL;
             }
         }
     }
@@ -1436,14 +1510,14 @@ static int compute_ordering(
 int hyperlu_compute_ordering(int method, _uint_t n, const _uint_t *sym_ap, const _uint_t *sym_ai,
                           _uint_t dense_thresh, _uint_t *perm)
 {
-    return compute_ordering(method, n, sym_ap, sym_ai, dense_thresh, perm, NULL);
+    return compute_ordering(method, n, sym_ap, sym_ai, dense_thresh, perm, NULL, NULL);
 }
 
 int hyperlu_compute_ordering_with_cost(int method, _uint_t n, const _uint_t *sym_ap,
                                     const _uint_t *sym_ai, _uint_t dense_thresh,
                                     HyperluOrderCand *cost)
 {
-    return compute_ordering(method, n, sym_ap, sym_ai, dense_thresh, cost->perm, cost);
+    return compute_ordering(method, n, sym_ap, sym_ai, dense_thresh, cost->perm, cost, NULL);
 }
 
 /* ============================================================================
@@ -1595,11 +1669,13 @@ int hyperlu_estimate_ordering_cost(_uint_t n, const _uint_t *sym_ap, const _uint
 
 int hyperlu_run_ordering_candidate(HyperLUContext *ctx, HyperluOrderCand *cand)
 {
-    cand->perm = (_uint_t *)malloc((size_t)ctx->n * sizeof(_uint_t));
+    cand->perm = (_uint_t *)malloc((size_t)ctx->par_order_n * sizeof(_uint_t));
     if (!cand->perm) { cand->status = HYPERLU_ERR_OOM; return HYPERLU_ERR_OOM; }
 
-    cand->status = hyperlu_compute_ordering_with_cost(cand->method, ctx->n, ctx->par_sym_ap,
-                                                    ctx->par_sym_ai, ctx->par_dense_thresh, cand);
+    /* A block-local tree cannot describe dependencies between SCCs. */
+    _uint_t **parent = ctx->par_order_n == ctx->n ? &cand->parent : NULL;
+    cand->status = compute_ordering(cand->method, ctx->par_order_n, ctx->par_sym_ap,
+                                    ctx->par_sym_ai, ctx->par_dense_thresh, cand->perm, cand, parent);
     return cand->status;
 }
 
@@ -2790,7 +2866,8 @@ static int order_directed(_uint_t n, const _uint_t *ap, const _uint_t *ai,
                         const _uint_t *match, _uint_t dense, _uint_t *perm,
                         double *out_flops, double *out_nnz, HyperluSchurPlan *plan)
 {
-    if ((size_t)ap[n] > SIZE_MAX / sizeof(HyperluSchurEntry)) return HYPERLU_ERR_OOM;
+    if (ap[n] != 0 && SIZE_MAX / ap[n] < sizeof(HyperluSchurEntry))
+        return HYPERLU_ERR_OOM;
     int ret = HYPERLU_ERR_OOM;
     DirectedAdjacency *incoming = calloc((size_t)n, sizeof(*incoming));
     DirectedAdjacency *outgoing = calloc((size_t)n, sizeof(*outgoing));

@@ -189,6 +189,7 @@ typedef struct HyperluOrderCand
     double pred_flops;
     double pred_nnz;
     _uint_t etree_height;
+    _uint_t *parent; /* Optional owned forest in final elimination order. */
 } HyperluOrderCand;
 
 /* Main solver handle */
@@ -358,8 +359,7 @@ typedef struct HyperLUContext
     _uint_t          par_dense_thresh;
     _uint_t         *par_sym_ap;
     _uint_t         *par_sym_ai;
-    const _uint_t   *par_mat_ap;
-    const _uint_t   *par_mat_ai;
+    _uint_t          par_order_n; /* Order of current SCC or entire graph. */
     int              par_is_complex;
 
     /* Multifrontal supernodal real LU plan (optional fast path) */
@@ -524,6 +524,17 @@ void  hyperlu_arena_destroy(HyperluArena *a);
 /* Thread workspace helpers */
 int  hyperlu_ws_ensure(HyperluThreadWork *ws, _uint_t n, int is_complex);
 void hyperlu_ws_destroy(HyperluThreadWork *ws);
+
+/* Analyze pipeline. Caller owns the permutation and returned graph arrays. */
+int hyperlu_discover_matching(HyperLUContext *, const double *, _uint_t *, _uint_t *);
+_uint_t hyperlu_discover_blocks(HyperLUContext *, const _uint_t *, _uint_t *, _uint_t *);
+int hyperlu_reduce_blocks(HyperLUContext *, const _uint_t *, _uint_t *, int *, double *, double *);
+int hyperlu_order_block(HyperLUContext *, _uint_t, _uint_t *, _uint_t *, _uint_t,
+                        _uint_t *, int *, double *, double *);
+int hyperlu_order_graph(HyperLUContext *, const double *, const _uint_t *, _uint_t *,
+                        _uint_t **, _uint_t **, int *, _uint_t *, double *, double *);
+void hyperlu_prepare_numeric_plan(HyperLUContext *, size_t);
+int hyperlu_decide_threads(HyperLUContext *, int, int);
 
 /* Ordering, matching, scaling (hyperlu_order.c) */
 int  hyperlu_check_matrix(_uint_t n, const _double_t *ax, const _uint_t *ai, const _uint_t *ap,

@@ -1,0 +1,75 @@
+--- a/hyperlu_analyze.c
++++ b/hyperlu_analyze.c
+@@ -81,12 +81,15 @@
+     {
+         int use_nnz = ctx->cfg[22] < 0;
+         double bound = n <= 512 ? ordering_lower_bound(n, ap[n], use_nnz) : -1;
++        double incumbent = 0;
+         for (int i = 0; i < count; ++i)
+         {
+             HyperluOrderCand *candidate = &candidates[i];
++            candidate->pred_flops = use_nnz ? -incumbent : incumbent;
+             if (hyperlu_run_ordering_candidate(ctx, candidate) != HYPERLU_OK) continue;
+             double score = use_nnz ? candidate->pred_nnz : candidate->pred_flops;
+             if (score == bound) break;
++            if (incumbent == 0 || score < incumbent) incumbent = score;
+         }
+     }
+ 
+--- a/hyperlu_order.c
++++ b/hyperlu_order.c
+@@ -1033,6 +1033,9 @@
+ 
+     /* Deferred dense vertices are absent from the quotient graph, so only
+      * runs without deferral provide all filled column degrees directly. */
++    int pruned = 0, have_degrees;
++    double prefix_cost = 0;
++    _uint_t scored = 0;
+     int track_degrees = cost && ndense == 0;
+ 
+     /* Main elimination loop */
+@@ -1110,6 +1113,21 @@
+             for (_uint_t j = 0; j < me_nv; ++j)
+                 filled_degree[nel + j] = ext_sum + me_nv - 1 - j;
+         nel += me_nv;
++        /* Partial cost counts completed columns only. Deferred dense
++         * vertices would make these degrees unsuitable for comparison. */
++        if (track_degrees && cost->pred_flops != 0)
++        {
++            while (scored < nel)
++            {
++                double degree = filled_degree[scored++];
++                prefix_cost += 2 * degree * (cost->pred_flops < 0 ? 1 : degree);
++            }
++            if (prefix_cost >= fabs(cost->pred_flops))
++            {
++                pruned = 1;
++                goto cleanup;
++            }
++        }
+         if (ncand == 0)
+         {
+             pe[me] = HYPERLU_EMPTY;
+@@ -1411,7 +1429,7 @@
+         }
+     }
+ 
+-    int have_degrees = track_degrees && nel == n;
++    have_degrees = track_degrees && nel == n;
+ 
+     /* Append any remaining uneliminated nodes (safety) + deferred dense nodes at the end */
+     if (nel < n - ndense)
+@@ -1496,11 +1514,13 @@
+         }
+     }
+ 
++cleanup:
+     free(pe); free(len); free(elen); free(nv); free(iw); free(deg); free(head);
+     free(next); free(last); free(w); free(filled_degree); free(in_queue); free(dense_list);
+     free(cand_list); free(hhead); free(hnext);
+     free(sv_tail); free(sv_next); free(prev_ext); free(ht_touched);
+     free(local_buf); free(wmark);
++    if (pruned) return HYPERLU_ERR_ARGUMENT;
+     if (cost && !counted)
+         return hyperlu_estimate_ordering_cost(n, sym_ap, sym_ai, perm,
+                                             &cost->etree_height, &cost->pred_flops, &cost->pred_nnz);

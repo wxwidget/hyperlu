@@ -1,0 +1,17 @@
+PROJECT_NAME          = HyperLU
+PROJECT_BRIEF         = "Sparse direct LU solver for real and complex systems"
+OUTPUT_DIRECTORY      = build/api-docs
+INPUT                 = include/hyperlu.h docs/api-guide.md
+USE_MDFILE_AS_MAINPAGE = docs/api-guide.md
+FILE_PATTERNS         = *.h *.md
+GENERATE_HTML         = YES
+GENERATE_LATEX        = NO
+EXTRACT_ALL           = YES
+HAVE_DOT              = NO
+QUIET                 = YES
+WARN_IF_UNDOCUMENTED  = NO
+WARN_AS_ERROR         = YES
+ENABLE_PREPROCESSING  = YES
+MACRO_EXPANSION       = YES
+EXPAND_ONLY_PREDEF    = YES
+PREDEFINED            = __IN= __OUT= __INANDOUT= __INOROUT=

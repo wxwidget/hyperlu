@@ -1,20 +1,14 @@
 # HyperLU
 
-[简体中文](README_zh.md) · [Public C API](include/hyperlu.h) · [Benchmark metrics](benchmarks/METRICS.md)
+[简体中文](README_zh.md) · [C API](include/hyperlu.h) · [Benchmark protocol](benchmarks/METRICS.md) · [Contribute](docs/CONTRIBUTING.md)
 
-HyperLU solves sparse systems **Ax = b** with direct LU factorization. It supports real and complex matrices, including nonsymmetric systems from circuit simulation and scientific computing. The HyperLU core is open source under MIT and builds without SuiteSparse or a commercial solver. The source, benchmark drivers, and archived data are public so readers can inspect the algorithms and reproduce the comparison.
+**Direct sparse LU for circuits and engineering simulations.** HyperLU solves real and complex systems Ax = b, including nonsymmetric matrices. The MIT-licensed C core builds on Linux without an external solver library.
 
-## Why HyperLU
+**2.15× the speed of CKTSO for the first solve plus ten coefficient updates.** In a single same-host run across dev, heldout, and blind, HyperLU was faster in 45 of 49 valid pairs. Both solvers requested four numerical threads under a two-CPU quota. The full report includes the two excluded cases and links to the raw timings. [End-to-end results](#end-to-end-performance)
 
-- **Choose a factorization path from the matrix structure.** Ordering and block triangular decomposition expose independent work and reduce fill. Sparse updates suit irregular regions, while supernodal and multifrontal kernels group work into dense blocks when the structure permits.
-- **Reuse work when only the values change.** Analyze the matrix pattern once. Refactor with the same pattern for each new set of values, or reuse the numerical factors directly when only the right-hand side changes.
-- **Measure each stage separately.** Analysis, factorization, refactorization, and single-RHS solve have different costs. A solver that wins on factorization can still lose on analysis or solve.
+## Get your first solution
 
-See the [implementation references](REFERENCES.md#methods-in-the-source) for the corresponding algorithms and source files.
-
-## Build and run your first example
-
-On Linux, install a C and C++ compiler and GNU Make. For example, on Debian or Ubuntu install `build-essential`. The default build targets x86-64 with AVX2 and FMA.
+Install a C and C++ compiler and GNU Make (on Debian/Ubuntu, install build-essential). The default build requires x86-64 with AVX2 and FMA.
 
 ```sh
 git clone https://github.com/wxwidget/hyperlu.git
@@ -23,21 +17,60 @@ make -j4
 ./build/demo_real
 ```
 
-The demo prints the solution to a six-variable system. See [its complete source](demo/demo_real.c) and [the complex example](demo/demo_complex.c). The build places the static and shared libraries in `build/`. Use `make int64` for the 64-bit index variant and compile callers with `-D__HYPERLU_INT64`. Use `make nofma` for the shared library built without the default AVX2/FMA compiler flags.
+Expected output is **x = [1, 2, 3]**. The example solves the three equations below and checks each API call. [Runnable C example](demo/demo_real.c)
 
-## Use the library
-
-1. Call `HyperLU_Initialize` to create a solver handle.
-2. Call `HyperLU_Analyze` with the matrix. For real CSR input, use `MATRIX_ROW_REAL`. The row pointer has `n + 1` entries, starts at zero, and ends at the number of stored entries. Column indices are zero-based.
-3. Call `HyperLU_FactorizeMatrix`, then `HyperLU_Solve`. In the demo, passing a null output pointer overwrites the right-hand side with the solution. Check each API return code in application code.
-4. Reuse the factors for more right-hand sides. For changed values with the same sparsity pattern, call `HyperLU_FactorizeMatrix` again. Reanalyze if the pattern changes. Release the handle with `HyperLU_Free`.
-
-To compile the real example against the static library:
-
-```sh
-cc -Iinclude demo/demo_real.c build/libhyperlu.a -pthread -lm -o build/first_solve
-./build/first_solve
+```text
+4x₀ +  x₁       =  6
+2x₀ + 5x₁ + x₂ = 15
+       x₁ + 3x₂ = 11
 ```
+
+Sparse formats store only the matrix entries you supply. With **CSR**, row i occupies the half-open range [row_ptr[i], row_ptr[i+1]). Each position has a zero-based column index and a value. **CSC** groups entries by column instead. HyperLU accepts both formats. Complex entries are consecutive real and imaginary doubles. [API usage guide](docs/api-guide.md)
+
+| What changes? | What to call |
+| --- | --- |
+| First matrix or a different sparsity pattern | Initialize once, then Analyze → FactorizeMatrix → Solve |
+| Values change at the same stored positions | FactorizeMatrix → Solve, or explicitly select ReFactorize |
+| Only the right-hand side changes | Solve using the existing factors |
+
+Check each return code and validate the residual when accuracy matters. In particular, a successful refactorization call does not by itself establish that the updated solution meets a residual target. Release the handle with HyperLU_Free. [Known reuse regression](docs/experiments/workload-001/README.md)
+
+To use the static library from another program, link with build/libhyperlu.a, pthread and libm. Use `make BUILD=build/portable OPT_FMA= all` for a portable Linux build, and `make int64` with `-D__HYPERLU_INT64` on the caller for 64-bit indices.
+
+## How HyperLU works
+
+```mermaid
+flowchart LR
+    A["CSR / CSC matrix"] --> B["1. Match, scale, find blocks"]
+    B --> C["2. Reduce and reuse block structure"]
+    C --> D["3. Select an elimination order"]
+    D --> E["4. Build factor pattern and dependencies"]
+    E --> F["5. Factor or refactor, then solve"]
+    F --> G["Solution"]
+```
+
+| Stage | Algorithm and purpose |
+| --- | --- |
+| Discover structure | Weighted diagonal matching and scaling prepare the matrix. Strongly connected components expose block-triangular structure. [Matching and BTF](hyperlu_discover.c) |
+| Reduce work | Small components bypass general ordering. Identical local sparsity graphs can reuse an ordering within the current analysis. [Block reduction](hyperlu_reduce.c) |
+| Choose an order | Approximate minimum-degree and nested-dissection candidates reduce predicted fill and work. An exact bound can stop eligible small serial searches. [Ordering policy](hyperlu_analyze.c) |
+| Plan the factors | Symbolic LU builds the factor pattern and dependencies. The winning whole-graph elimination tree can be reused for level construction. [Symbolic plan](hyperlu_symbolic.c) |
+| Execute numerically | Sparse row, supernode, and multifrontal paths handle different structures. Multifrontal execution groups subtrees and processes large separators. [Real factorization](hyperlu_factor_real.c) · [Subtrees and fronts](hyperlu_mf_real.c) |
+
+Fill-in means new entries created in L and U. It adds arithmetic and memory traffic. An ordering that reduces fill can help both first factorization and repeated solves. Dense fronts can also make additional entries worthwhile if they allow more regular updates. [Algorithm citations](REFERENCES.md) · [Five-layer measurements](docs/experiments/H1-004/README.md) · [Phase 1 design roadmap](docs/phase-1-design.md)
+
+[Performance exploration roadmap](docs/performance-roadmap.md) defines the end-to-end milestones and adoption criteria against CKTSO.
+
+## Quality and API documentation
+
+| Command | Coverage |
+| --- | --- |
+| `make check` | Real CSR/CSC and complex solves, API errors, changed-value refactorization, reanalysis, recovery, and benchmark accounting |
+| `make check-int64` | Numerical unit and regression tests with 64-bit indices |
+| `make test` | The standard checks plus existing demonstrations |
+| `make docs` | Doxygen HTML API reference at build/api-docs/html/index.html |
+
+The checks need GNU Make, a compiler and Python 3. Generating HTML also needs Doxygen. CI defines portable, AVX2/FMA, 64-bit-index and sanitizer jobs, and uploads generated API documentation. [CI workflow](.github/workflows/ci.yml) · [Worked examples and experiment guide](docs/README.md)
 
 ## Compare solvers
 
@@ -79,34 +112,46 @@ make -C benchmarks workflow-all PARDISO=1 MKLROOT=/opt/intel/oneapi/mkl/latest
 Set `MKL_LIB_DIR` if the runtime library lives outside `MKLROOT/lib`. Use a
 threaded oneMKL runtime configuration for the four-thread comparison. Each
 split writes `data/pardiso_<split>.csv` and includes PARDISO in the report.
-Historical tables below predate this adapter. See the [PARDISO timing protocol](benchmarks/METRICS.md#intel-onemkl-pardiso).
+See the [PARDISO timing protocol](benchmarks/METRICS.md#intel-onemkl-pardiso).
 
-### Recorded performance
+Measure the complete time to the first solution and the cost of ten coefficient changes with the [workload benchmark](benchmarks/METRICS.md#完整求解工作负载).
 
-The pre-migration verified run passed **51/51** HyperLU cases at a relative residual below `1e-8` (maximum `4.69e-12`). The CKTSO rows use **same-machine** timings. CKTSO results were unavailable for `mplate` and `poisson3Db`. The NICSLU, KLU and UMFPACK rows use **archived baseline timings** against that HyperLU run. Machine and build equivalence was not verified for those rows, so use them as historical comparisons.
+Use the [standard workload workflow](benchmarks/METRICS.md#标准工作负载评测) to report success rates and paired timings at 1, 2, and 4 requested threads, including repeated solves with changed coefficients.
 
-| Split | Baseline | Valid cases | Analyze | F1 | R1 | F4 | R4 | Solve |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| dev | CKTSO | 21/21 | 1.28× (21) | 1.87× (21) | 1.54× (21) | 1.83× (21) | 1.58× (21) | 1.57× (21) |
-| dev | NICSLU | 21/21 | 1.76× (21) | 4.53× (21) | 3.81× (21) | 4.74× (21) | 2.42× (21) | 3.07× (21) |
-| dev | KLU | 17/21 | 0.45× (17) | 10.29× (17) | 5.35× (17) | 13.08× (17) | 6.78× (17) | 3.48× (17) |
-| dev | UMFPACK | 21/21 | 0.61× (21) | 20.24× (21) | — (0) | 26.62× (21) | — (0) | 17.96× (21) |
-| heldout | CKTSO | 14/15 | 1.10× (14) | 2.08× (14) | 1.99× (14) | 1.94× (14) | 1.88× (14) | 1.87× (14) |
-| heldout | NICSLU | 12/15 | 1.52× (12) | 4.40× (12) | 3.66× (12) | 3.57× (12) | 1.60× (12) | 3.02× (12) |
-| heldout | KLU | 11/15 | 0.37× (11) | 12.61× (11) | 6.72× (11) | 13.43× (11) | 6.88× (11) | 4.04× (11) |
-| heldout | UMFPACK | 12/15 | 0.45× (12) | 16.38× (12) | — (0) | 17.37× (12) | — (0) | 22.21× (12) |
-| blind | CKTSO | 14/15 | 1.05× (14) | 1.85× (14) | 1.53× (14) | 1.76× (14) | 1.58× (14) | 1.49× (14) |
-| blind | NICSLU | 13/15 | 2.12× (13) | 4.73× (13) | 3.87× (13) | 5.47× (13) | 6.24× (13) | 3.09× (13) |
-| blind | KLU | 11/15 | 0.35× (11) | 9.03× (11) | 4.72× (11) | 10.12× (11) | 5.48× (11) | 3.53× (11) |
-| blind | UMFPACK | 13/15 | 0.57× (13) | 23.58× (13) | — (0) | 27.78× (13) | — (0) | 20.33× (13) |
-| All | CKTSO | 49/51 | 1.16× (49) | 1.92× (49) | 1.65× (49) | 1.84× (49) | 1.66× (49) | 1.63× (49) |
-| All | NICSLU | 46/51 | 1.78× (46) | 4.55× (46) | 3.79× (46) | 4.58× (46) | 2.84× (46) | 3.06× (46) |
-| All | KLU | 39/51 | 0.39× (39) | 10.50× (39) | 5.51× (39) | 12.26× (39) | 6.41× (39) | 3.64× (39) |
-| All | UMFPACK | 46/51 | 0.55× (46) | 20.00× (46) | — (0) | 24.10× (46) | — (0) | 19.66× (46) |
+### End-to-end performance
 
-Each cell is the geometric mean of baseline time divided by HyperLU time, followed by the valid timing count. A case must pass the residual check in both solvers and have finite positive timings for that stage. F1/R1 and F4/R4 are factorization/refactorization with one and four requested threads. For KLU and UMFPACK, F4 and R4 compare against their single-thread times when available. UMFPACK refactor timings are unavailable in this dataset.
+HyperLU is **1.95×** as fast as CKTSO for the first solution and **2.15×** for that solution plus ten coefficient updates. It wins 45 of 49 valid complete pairs. Both solvers request four numerical threads under a two-CPU quota. First solution includes initialization, Analyze, thread setup, Factorize and Solve. Each update changes values at fixed sparsity and runs refactorization and solve. Every solve must have relative residual below 1e-8.
 
-Against CKTSO on the same machine, the largest aggregate gains were **1.92× in single-thread factorization** and **1.84× in four-thread factorization**. Analyze had the smallest gain at **1.16×**. These are matrix-level geometric means, so on matrices such as `qc2534`, CKTSO still led in factorization. The six-stage 2× target remains open. On `twotone`, HyperLU used 3.48 million factor entries versus 7.06 million for CKTSO, and single-thread factorization took 41.57 ms versus 492.79 ms. This example shows why the report tracks fill as well as time. [Raw per-matrix timings and residuals](benchmarks/results/validated-baseline-runs.csv) · [Summary](benchmarks/results/validated-baseline.json) · [Archived baselines](benchmarks/baselines/)
+| Split | First solution | Ten updates | First plus ten updates | Complete pairs |
+| --- | ---: | ---: | ---: | ---: |
+| dev | 1.73× | 1.99× | 1.91× | 21/21 |
+| test (heldout) | 2.46× | 2.86× | 2.75× | 15/15 |
+| blind | 1.83× | 1.78× | 1.95× | 13/15 |
+| All | 1.95× | 2.16× | 2.15× | 49/51 |
+
+These are same-host, single-round geometric means. CKTSO timed out on poisson3Db. Both passed the first solve on mhd1280a and exceeded the residual threshold on the fourth update. [Workload data and protocol](docs/experiments/workload-cktso-001/README.md)
+
+### Solver comparison by stage
+
+Ratios are baseline time divided by HyperLU time, with valid timing pairs in parentheses. KLU and UMFPACK use single-thread numeric times as the baseline for F4/R4. NICSLU 202110 uses the official license and was paired with the same HyperLU build in a follow-up run.
+
+| Baseline | Source | Analyze | F1 | R1 | F4 | R4 | Solve |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CKTSO | Same host | 1.20× (49) | 2.03× (49) | 1.76× (49) | 1.91× (49) | 1.66× (49) | 1.72× (49) |
+| KLU | Same host | 0.19× (42) | 5.35× (42) | 3.20× (42) | 6.18× (42) | 3.69× (42) | 2.02× (42) |
+| UMFPACK | Same host | 0.31× (50) | 9.23× (50) | — | 11.00× (50) | — | 8.60× (50) |
+| PARDISO | Same host | 1.09× (50) | 2.98× (50) | — | 3.58× (50) | — | 3.33× (50) |
+| NICSLU 202110 | Same-host pair | 0.99× (48) | 2.37× (48) | 2.02× (48) | 3.57× (48) | 1.90× (48) | 1.86× (48) |
+
+[Per-split results, protocol, and reproduction](docs/experiments/solver-comparison/README.md)
+
+### Where the gains come from
+
+- **Less fill.** On twotone, HyperLU and CKTSO store 3.48 million and 7.06 million factor entries, respectively. Estimated factorization work is 778 million versus 3.00 billion operations. HyperLU uses directed ordering and a Schur path on this pattern. [Per-matrix data](docs/experiments/solver-comparison/runs.csv)
+- **Reuse in analysis.** Identical BTF blocks share an ordering. The combined analysis changes sped up crystm02 by 1.66× in a seven-trial confirmation and Analyze by 1.067× across 51 matrices, with matching fill and structural fingerprints. The baseline is the previous HyperLU build. [Analysis experiment](docs/experiments/H1-004/README.md)
+- **Kernels selected by structure.** In isolated experiments on two complex conf5 matrices, the envelope path improved F1 and R1 by about 1.53× and 1.51×. It uses about 5% more factor entries to obtain more regular dense front updates. [Paired measurements](docs/experiments/solver-comparison/complex-envelope-pairs.csv)
+
+Analysis remains a cost for short workloads, especially against KLU and UMFPACK. Complete workload timings measure the combined effect.
 
 ## Proposed release cadence
 

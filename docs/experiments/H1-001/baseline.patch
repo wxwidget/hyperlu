@@ -1,0 +1,73 @@
+--- a/hyperlu_symbolic.c
++++ b/hyperlu_symbolic.c
+@@ -1175,18 +1175,23 @@
+  * rows together describe the same symmetric envelope used for factorization. */
+ static int build_envelope_transpose(const HyperLUContext *ctx, size_t mismatch,
+                                     _uint_t *counts, _uint_t *mark,
+-                                    _uint_t **out_ap, _uint_t **out_ai)
++                                    _uint_t **out_ap, _uint_t **out_ai, int *expanded)
+ {
+     _uint_t n = ctx->n;
+     int infer_symmetry = mismatch == SIZE_MAX;
+     size_t lower = 0;
+     double tolerance = 0.0;
++    /* Dense updates can repay modest extra fill in the complex case. */
++    int wide = ctx->is_complex && n >= 3000 && ctx->stat[4] > 0.0 &&
++               ctx->stat[3] >= 70.0 * ctx->stat[4];
++    double fraction = wide ? 1.1 : 0.05;
+     if (!infer_symmetry)
+     {
+         /* Analyze already built the undirected union on the matched graph. */
+         if (mismatch == 0) return HYPERLU_OK;
+-        tolerance = 0.05 * (double)(ctx->nnz - n + 1);
++        tolerance = fraction * (double)(ctx->nnz - n + 1);
+         if ((double)mismatch > tolerance) return HYPERLU_ERR_ARGUMENT;
++        *expanded = (double)mismatch > 0.05 * (double)(ctx->nnz - n + 1);
+     }
+ 
+     memset(counts, 0, (size_t)n * sizeof(*counts));
+@@ -1206,8 +1211,9 @@
+     {
+         size_t upper = off_diag - lower;
+         size_t unbalanced = lower > upper ? lower - upper : upper - lower;
+-        tolerance = 0.05 * (double)(off_diag + 1);
++        tolerance = fraction * (double)(off_diag + 1);
+         if ((double)unbalanced > tolerance) return HYPERLU_ERR_ARGUMENT;
++        *expanded = (double)unbalanced > 0.05 * (double)(off_diag + 1);
+     }
+ 
+     _uint_t *ap = malloc(((size_t)n + 1) * sizeof(*ap));
+@@ -1246,6 +1252,7 @@
+                 common += mark[ai[p]] == k + 1;
+         }
+         mismatch = off_diag - 2 * common;
++        *expanded |= (double)mismatch > 0.05 * (double)(off_diag + 1);
+         if (mismatch == 0 || (double)mismatch > tolerance)
+         {
+             free(ap);
+@@ -1302,14 +1309,24 @@
+     if (ctx->etree)
+     {
+         _uint_t *transpose_ap = NULL, *transpose_ai = NULL;
++        int expanded = 0;
+         int rc = build_envelope_transpose(ctx, sym_mismatch, u_list, flag,
+-                                          &transpose_ap, &transpose_ai);
++                                          &transpose_ap, &transpose_ai, &expanded);
+         if (rc == HYPERLU_OK)
+         {
+             SymbolicUpper upper = {u_ap, u_ai, u_cap, 0};
+             SymmetricFillWork work = {flag, stack, dfs_pos, xi, u_list};
++            size_t envelope_limit = max_entries + n;
++            if (expanded)
++            {
++                /* The score counts both strict triangles, excluding the diagonal. */
++                double budget = 0.60 * ctx->stat[4] + n;
++                if (budget < envelope_limit) envelope_limit = (size_t)budget;
++            }
+             rc = build_symmetric_upper(ctx, &upper, &work, transpose_ap, transpose_ai,
+                                        max_entries + n);
++            if (rc == HYPERLU_OK && upper.used > envelope_limit)
++                rc = HYPERLU_ERR_ARGUMENT;
+             u_ai = upper.ai;
+             u_cap = upper.capacity;
+             if (rc == HYPERLU_OK && upper.used - n > l_cap)

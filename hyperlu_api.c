@@ -8,46 +8,6 @@
 
 #include "hyperlu_internal.h"
 
-static void *temp_order_worker(void *arg)
-{
-    HyperLUContext *ctx = (HyperLUContext *)arg;
-    for (;;)
-    {
-        int idx = __atomic_fetch_add(&ctx->par_order_next, 1, __ATOMIC_RELAXED);
-        if (idx >= ctx->par_order_count) break;
-        hyperlu_run_ordering_candidate(ctx, &ctx->par_order_cands[idx]);
-    }
-    return NULL;
-}
-
-static void run_order_cands_parallel_temp(HyperLUContext *ctx, int count)
-{
-    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    int nt, i;
-    pthread_t th[6];
-    int created = 0;
-
-    if (ncpu < 1) ncpu = 1;
-    nt = (int)ncpu;
-    if (nt > count) nt = count;
-    if (nt > 6) nt = 6;
-    if (nt <= 1)
-    {
-        for (i = 0; i < count; ++i)
-            hyperlu_run_ordering_candidate(ctx, &ctx->par_order_cands[i]);
-        return;
-    }
-
-    for (i = 0; i < nt - 1; ++i)
-    {
-        if (pthread_create(&th[created], NULL, temp_order_worker, ctx) == 0)
-            created++;
-    }
-    temp_order_worker(ctx);
-    for (i = 0; i < created; ++i)
-        pthread_join(th[i], NULL);
-}
-
 static void set_default_cfg(_double_t cfg[HYPERLU_CFG_LEN])
 {
     memset(cfg, 0, HYPERLU_CFG_LEN * sizeof(_double_t));
@@ -245,8 +205,6 @@ int HyperLU_Analyze(
     _uint_t *sym_ap = NULL, *sym_ai = NULL;
     _uint_t *row_match = NULL, *col_match = NULL;
     _uint_t *ord_perm = NULL;
-    _uint_t sing_row = 0;
-    _uint_t dense_thresh = 0;
     _uint_t best_etree_h = 0;
     double best_flops = 0.0, best_nnz = 0.0;
     const _double_t *csr_ax = NULL;
@@ -360,395 +318,15 @@ int HyperLU_Analyze(
     }
     else
     {
-        int used_mc64 = 0;
-        /* Step 1: Maximum-product weighted matching (MC64) or unweighted transversal */
-        if (ctx->cfg[23] != 0.0 && csr_ax)
-        {
-            ret = hyperlu_mc64_matching(n, ctx->a_ap, ctx->a_ai, csr_ax, is_cplx,
-                                     row_match, col_match, ctx->row_scale, ctx->col_scale,
-                                     &sing_row, &used_mc64);
-        }
-        else
-        {
-            ret = hyperlu_max_matching(n, ctx->a_ap, ctx->a_ai, row_match, col_match, &sing_row);
-        }
-        if (ret != HYPERLU_OK)
-        {
-            ctx->stat[18] = (double)sing_row;
-            hyperlu_set_err(ctx, "matrix is structurally singular");
-            free(row_match); free(col_match); free(ord_perm);
-            return ret;
-        }
-
-        /* Step 2: Static equilibration scaling (MC64 dual scaling OR cfg[5] != 0 Ruiz) */
-        ctx->has_static_scale = (used_mc64 || ctx->cfg[5] != 0.0) && csr_ax ? 1 : 0;
-        if (ctx->has_static_scale)
-        {
-            if (used_mc64)
-            {
-                for (i = 0; i < n; ++i)
-                {
-                    if (hyperlu_is_bad_double(ctx->row_scale[i]) || ctx->row_scale[i] <= 0.0) ctx->row_scale[i] = 1.0;
-                    if (hyperlu_is_bad_double(ctx->col_scale[i]) || ctx->col_scale[i] <= 0.0) ctx->col_scale[i] = 1.0;
-                }
-            }
-            else
-            {
-                hyperlu_static_scaling(n, ctx->a_ap, ctx->a_ai, csr_ax, is_cplx,
-                                    row_match, col_match, ctx->row_scale, ctx->col_scale,
-                                    (int)ctx->cfg[23]);
-            }
-        }
-
-        /* Step 2.5: True Iterative Tarjan BTF block-triangular decomposition!
-         * When nblocks > 1 (e.g. MNA circuits with voltage sources/inductors/subcircuits),
-         * singletons are solved with ZERO fill, cross-block entries go into separate F,
-         * and each nontrivial SCC block is ordered and factorized independently! */
-        if (ord_mode != ORDERING_NATURAL && !ctx->disable_btf)
-        {
-            _uint_t *btf_perm = (_uint_t *)malloc((size_t)n * sizeof(_uint_t));
-            _uint_t *btf_ptr  = (_uint_t *)malloc(((size_t)n + 1) * sizeof(_uint_t));
-            _uint_t nblocks = 0;
-            if (btf_perm && btf_ptr &&
-                hyperlu_btf_scc(n, ctx->a_ap, ctx->a_ai, col_match, btf_perm, btf_ptr, &nblocks) == HYPERLU_OK &&
-                nblocks > 1)
-            {
-                _uint_t bi_chk, max_bs = 0;
-                for (bi_chk = 0; bi_chk < nblocks; ++bi_chk)
-                {
-                    _uint_t bsz = btf_ptr[bi_chk + 1] - btf_ptr[bi_chk];
-                    if (bsz > max_bs) max_bs = bsz;
-                }
-                /* Skip BTF if a single dominant SCC contains >= 85% of rows (avoids disabling MF
-                 * on irreducible meshes with a few decoupled boundary/Dirichlet rows). */
-                if (n >= 2000 && (double)max_bs >= 0.85 * (double)n)
-                    nblocks = 1;
-            }
-            if (btf_perm && btf_ptr && nblocks > 1)
-            {
-                _uint_t bi, *blk_of = (_uint_t *)malloc((size_t)n * sizeof(_uint_t));
-                _uint_t *g2l = (_uint_t *)malloc((size_t)n * sizeof(_uint_t));
-                _uint_t *saved_ptr = (_uint_t *)malloc(((size_t)nblocks + 1) * sizeof(_uint_t));
-                if (blk_of && g2l && saved_ptr)
-                {
-                    double tot_fl = 0.0, tot_nn = 0.0;
-                    memcpy(saved_ptr, btf_ptr, ((size_t)nblocks + 1) * sizeof(_uint_t));
-                    for (bi = 0; bi < n; ++bi) g2l[bi] = HYPERLU_EMPTY;
-                    for (bi = 0; bi < nblocks; ++bi)
-                    {
-                        _uint_t q;
-                        for (q = btf_ptr[bi]; q < btf_ptr[bi + 1]; ++q)
-                            blk_of[btf_perm[q]] = bi;
-                    }
-
-                    for (bi = 0; bi < nblocks; ++bi)
-                    {
-                        _uint_t s0 = btf_ptr[bi], s1 = btf_ptr[bi + 1], bs = s1 - s0;
-                        if (bs <= 2)
-                        {
-                            _uint_t q;
-                            for (q = 0; q < bs; ++q) ord_perm[s0 + q] = btf_perm[s0 + q];
-                            tot_nn += (double)(bs * bs);
-                        }
-                        else
-                        {
-                            _uint_t q, *sub_ap, *sub_ai, *sub_sap = NULL, *sub_sai = NULL, *sub_perm;
-                            size_t snz = 0, sp = 0;
-                            for (q = 0; q < bs; ++q) g2l[btf_perm[s0 + q]] = q;
-                            for (q = 0; q < bs; ++q)
-                            {
-                                _uint_t u = btf_perm[s0 + q], r = col_match[u];
-                                size_t p;
-                                for (p = ctx->a_ap[r]; p < ctx->a_ap[r + 1]; ++p)
-                                    if (g2l[ctx->a_ai[p]] != HYPERLU_EMPTY) snz++;
-                            }
-                            sub_ap   = (_uint_t *)malloc(((size_t)bs + 1) * sizeof(_uint_t));
-                            sub_ai   = (_uint_t *)malloc((snz ? snz : 1) * sizeof(_uint_t));
-                            sub_perm = (_uint_t *)malloc((size_t)bs * sizeof(_uint_t));
-                            if (sub_ap && sub_ai && sub_perm)
-                            {
-                                sub_ap[0] = 0;
-                                for (q = 0; q < bs; ++q)
-                                {
-                                    _uint_t u = btf_perm[s0 + q], r = col_match[u];
-                                    size_t p;
-                                    for (p = ctx->a_ap[r]; p < ctx->a_ap[r + 1]; ++p)
-                                    {
-                                        _uint_t lv = g2l[ctx->a_ai[p]];
-                                        if (lv != HYPERLU_EMPTY) sub_ai[sp++] = lv;
-                                    }
-                                    sub_ap[q + 1] = (_uint_t)sp;
-                                }
-                                if (hyperlu_build_sym_pattern(bs, sub_ap, sub_ai, NULL, NULL, &sub_sap, &sub_sai) == HYPERLU_OK)
-                                {
-                                    _uint_t dth = (ctx->cfg[4] > 0.0) ? (_uint_t)(ctx->cfg[4] * sqrt((double)bs)) : bs;
-                                    double blk_fl = 0.0, blk_nn = 0.0;
-                                    if (dth < 16) dth = 16;
-                                    if (ord_mode >= ORDERING_AMD && ord_mode <= ORDERING_AMDF)
-                                    {
-                                        _uint_t eh = 0;
-                                        hyperlu_compute_ordering(ord_mode, bs, sub_sap, sub_sai, dth, sub_perm);
-                                        hyperlu_estimate_ordering_cost(bs, sub_sap, sub_sai, sub_perm, &eh, &blk_fl, &blk_nn);
-                                        chosen_ord = ord_mode;
-                                    }
-                                    else
-                                    {
-                                        static const int bm[6] = { ORDERING_AMO3, ORDERING_AMO2, ORDERING_AMDF,
-                                                                   ORDERING_AMO1, ORDERING_AMM, ORDERING_AMD };
-                                        HyperluOrderCand bcands[6];
-                                        int m_i, b_c = -1;
-                                        double bfl = 1e300;
-                                        int use_nnz = (ctx->cfg[22] < 0.0);
-                                        memset(bcands, 0, sizeof(bcands));
-                                        for (m_i = 0; m_i < 6; ++m_i) bcands[m_i].method = bm[m_i];
-                                        if (ord_mode == ORDERING_BEST_PARALLEL && bs >= 256)
-                                        {
-                                            _uint_t saved_n = ctx->n;
-                                            _uint_t *saved_rpi = ctx->row_perm_init;
-                                            ctx->n = bs;
-                                            ctx->row_perm_init = NULL;
-                                            ctx->par_sym_ap = sub_sap;
-                                            ctx->par_sym_ai = sub_sai;
-                                            ctx->par_dense_thresh = dth;
-                                            ctx->par_order_cands = bcands;
-                                            ctx->par_order_count = 6;
-                                            ctx->par_order_next = 0;
-                                            if (ctx->threads_created && ctx->pool_size > 1)
-                                            {
-                                                ctx->active_threads = (ctx->pool_size < 6) ? ctx->pool_size : 6;
-                                                hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_ORDERING);
-                                            }
-                                            else if (bs >= 512)
-                                            {
-                                                run_order_cands_parallel_temp(ctx, 6);
-                                            }
-                                            else
-                                            {
-                                                for (m_i = 0; m_i < 6; ++m_i)
-                                                    hyperlu_run_ordering_candidate(ctx, &bcands[m_i]);
-                                            }
-                                            ctx->n = saved_n;
-                                            ctx->row_perm_init = saved_rpi;
-                                        }
-                                        else
-                                        {
-                                            for (m_i = 0; m_i < 6; ++m_i)
-                                            {
-                                                bcands[m_i].perm = (_uint_t *)malloc((size_t)bs * sizeof(_uint_t));
-                                                bcands[m_i].status = bcands[m_i].perm
-                                                    ? hyperlu_compute_ordering_with_cost(bm[m_i], bs, sub_sap,
-                                                                                      sub_sai, dth, &bcands[m_i])
-                                                    : HYPERLU_ERR_OOM;
-                                            }
-                                        }
-                                        for (m_i = 0; m_i < 6; ++m_i)
-                                        {
-                                            if (bcands[m_i].status != HYPERLU_OK || !bcands[m_i].perm) continue;
-                                            double metric = use_nnz ? bcands[m_i].pred_nnz : bcands[m_i].pred_flops;
-                                            if (b_c < 0 || metric < bfl)
-                                            {
-                                                bfl = metric;
-                                                b_c = m_i;
-                                                blk_fl = bcands[m_i].pred_flops;
-                                                blk_nn = bcands[m_i].pred_nnz;
-                                                memcpy(sub_perm, bcands[m_i].perm, (size_t)bs * sizeof(_uint_t));
-                                            }
-                                        }
-                                        if (b_c >= 0 && bs > 8) chosen_ord = bcands[b_c].method;
-                                        for (m_i = 0; m_i < 6; ++m_i) free(bcands[m_i].perm);
-                                    }
-                                    tot_fl += blk_fl;
-                                    tot_nn += blk_nn;
-                                    for (q = 0; q < bs; ++q) ord_perm[s0 + q] = btf_perm[s0 + sub_perm[q]];
-                                    free(sub_sap); free(sub_sai);
-                                }
-                                else
-                                {
-                                    for (q = 0; q < bs; ++q) ord_perm[s0 + q] = btf_perm[s0 + q];
-                                }
-                            }
-                            else
-                            {
-                                for (q = 0; q < bs; ++q) ord_perm[s0 + q] = btf_perm[s0 + q];
-                            }
-                            free(sub_ap); free(sub_ai); free(sub_perm);
-                            for (q = 0; q < bs; ++q) g2l[btf_perm[s0 + q]] = HYPERLU_EMPTY;
-                        }
-                    }
-                    free(g2l);
-                    free(btf_perm);
-                    free(btf_ptr);
-                    ctx->btf_active = 1;
-                    ctx->btf_nblocks = nblocks;
-                    ctx->btf_ptr = saved_ptr;
-                    ctx->btf_blk_of = blk_of;
-                    best_flops = tot_fl;
-                    best_nnz = tot_nn;
-                    for (i = 0; i < n; ++i)
-                    {
-                        _uint_t c = ord_perm[i];
-                        ctx->col_perm[i] = c;
-                        ctx->row_perm[i] = col_match[c];
-                    }
-                    goto BTF_ORDER_DONE;
-                }
-                free(blk_of);
-                free(g2l);
-                free(saved_ptr);
-            }
-            free(btf_perm);
-            free(btf_ptr);
-        }
-
-        /* Step 3: Build symmetrized pattern G(P_match A + (P_match A)^T)
-         * where row_match_inv[c] = r (places matched pair (r, c) on diagonal c!) */
-        ret = hyperlu_build_sym_pattern(n, ctx->a_ap, ctx->a_ai, col_match, NULL, &sym_ap, &sym_ai);
+        ret = hyperlu_discover_matching(ctx, csr_ax, row_match, col_match);
+        if (ret == HYPERLU_OK &&
+            !hyperlu_reduce_blocks(ctx, col_match, ord_perm, &chosen_ord, &best_flops, &best_nnz))
+            ret = hyperlu_order_graph(ctx, csr_ax, col_match, ord_perm, &sym_ap, &sym_ai,
+                                      &chosen_ord, &best_etree_h, &best_flops, &best_nnz);
         if (ret != HYPERLU_OK)
         {
             free(row_match); free(col_match); free(ord_perm);
             return ret;
-        }
-
-        /* Dense row threshold: cfg[4] * sqrt(n) */
-        if (ctx->cfg[4] > 0.0)
-            dense_thresh = (_uint_t)(ctx->cfg[4] * sqrt((double)n));
-        else
-            dense_thresh = n;
-        if (dense_thresh < 16) dense_thresh = 16;
-
-        /* Step 4: Ordering selection */
-        if (ord_mode == ORDERING_NATURAL)
-        {
-            for (i = 0; i < n; ++i) ord_perm[i] = (_uint_t)i;
-            chosen_ord = ORDERING_NATURAL;
-            hyperlu_estimate_ordering_cost(n, sym_ap, sym_ai, ord_perm,
-                                        &best_etree_h, &best_flops, &best_nnz);
-        }
-        else if (ord_mode >= ORDERING_AMD && ord_mode <= ORDERING_AMDF)
-        {
-            ret = hyperlu_compute_ordering(ord_mode, n, sym_ap, sym_ai, dense_thresh, ord_perm);
-            if (ret != HYPERLU_OK)
-            {
-                free(sym_ap); free(sym_ai); free(row_match); free(col_match); free(ord_perm);
-                return ret;
-            }
-            chosen_ord = ord_mode;
-            hyperlu_estimate_ordering_cost(n, sym_ap, sym_ai, ord_perm,
-                                        &best_etree_h, &best_flops, &best_nnz);
-        }
-        /* Try directed elimination on large, sparse, strongly asymmetric graphs. */
-        else if ((ord_mode == ORDERING_BEST_PARALLEL || ord_mode == ORDERING_BEST_SEQUENTIAL) &&
-                 !is_cplx && ctx->cfg[22] >= 0.0 && n >= 16000 && n <= INT_MAX &&
-                 (double)sym_ap[n] <= 32.0 * (double)n &&
-                 (double)(ctx->nnz - n) < 0.75 * (double)sym_ap[n] &&
-                 ((!ctx->disable_schur && !is_col && csr_ax &&
-                   ctx->cfg[12] == 0.0 && ctx->cfg[18] <= 0.0 &&
-                   hyperlu_order_schur(ctx, col_match, ord_perm, &best_flops, &best_nnz) == HYPERLU_OK) ||
-                  hyperlu_order_directed(n, ctx->a_ap, ctx->a_ai, col_match, dense_thresh,
-                                      ord_perm, &best_flops, &best_nnz) == HYPERLU_OK))
-        {
-            chosen_ord = HYPERLU_ORD_DIRECTED;
-        }
-        else
-        {
-            /* ORDERING_BEST_PARALLEL (2) or ORDERING_BEST_SEQUENTIAL (3):
-             * Evaluate built-in AMD variants (+ FM ND+CCAMD for large bounded-degree meshes) */
-            static const int cand_methods[7] = {
-                HYPERLU_ORD_ND, ORDERING_AMDF, ORDERING_AMD, ORDERING_AMM,
-                ORDERING_AMO2, ORDERING_AMO3, ORDERING_AMO1
-            };
-            static const int cand_large_nd[4] = {
-                HYPERLU_ORD_ND, ORDERING_AMO2, ORDERING_AMO3, ORDERING_AMDF
-            };
-            static const int cand_large_amd[4] = {
-                ORDERING_AMO2, ORDERING_AMO3, ORDERING_AMDF, ORDERING_AMD
-            };
-            HyperluOrderCand cands[7];
-            int use_nd = 0;
-            if (ord_mode == ORDERING_BEST_PARALLEL && n >= 8000)
-            {
-                _uint_t max_d = 0, vi;
-                double avg_d = (double)sym_ap[n] / (double)n;
-                for (vi = 0; vi < n; ++vi)
-                {
-                    _uint_t dv = sym_ap[vi + 1] - sym_ap[vi];
-                    if (dv > max_d) max_d = dv;
-                }
-                if (max_d <= 256U && avg_d <= 96.0)
-                    use_nd = 1;
-            }
-            int n_cands, c, best_c = -1;
-            int use_nnz = (ctx->cfg[22] < 0.0);
-            memset(cands, 0, sizeof(cands));
-            if (ord_mode == ORDERING_BEST_PARALLEL && n >= 20000)
-            {
-                const int *src = use_nd ? cand_large_nd : cand_large_amd;
-                n_cands = 4;
-                for (c = 0; c < n_cands; ++c) cands[c].method = src[c];
-            }
-            else
-            {
-                int off_c = use_nd ? 0 : 1;
-                n_cands = 7 - off_c;
-                for (c = 0; c < n_cands; ++c) cands[c].method = cand_methods[off_c + c];
-            }
-
-            ctx->par_sym_ap = sym_ap;
-            ctx->par_sym_ai = sym_ai;
-            ctx->par_mat_ap = ctx->a_ap;
-            ctx->par_mat_ai = ctx->a_ai;
-            ctx->par_dense_thresh = dense_thresh;
-            /* Temporarily store col_match in row_perm_init for worker cost estimation */
-            memcpy(ctx->row_perm_init, col_match, (size_t)n * sizeof(_uint_t));
-            ctx->par_order_cands = cands;
-            ctx->par_order_count = n_cands;
-            ctx->par_order_next = 0;
-
-            if (ord_mode == ORDERING_BEST_PARALLEL && ctx->threads_created && ctx->pool_size > 1 && n >= 256)
-            {
-                ctx->active_threads = (ctx->pool_size < n_cands) ? ctx->pool_size : n_cands;
-                hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_ORDERING);
-            }
-            else if (ord_mode == ORDERING_BEST_PARALLEL && n >= 256)
-            {
-                run_order_cands_parallel_temp(ctx, n_cands);
-            }
-            else
-            {
-                for (c = 0; c < n_cands; ++c)
-                    hyperlu_run_ordering_candidate(ctx, &cands[c]);
-            }
-
-            for (c = 0; c < n_cands; ++c)
-            {
-                if (cands[c].status != HYPERLU_OK || !cands[c].perm) continue;
-                if (best_c < 0)
-                {
-                    best_c = c;
-                }
-                else
-                {
-                    double cur_m = use_nnz ? cands[c].pred_nnz : cands[c].pred_flops;
-                    double bst_m = use_nnz ? cands[best_c].pred_nnz : cands[best_c].pred_flops;
-                    if (cur_m < bst_m) best_c = c;
-                }
-            }
-
-            if (best_c >= 0)
-            {
-                memcpy(ord_perm, cands[best_c].perm, (size_t)n * sizeof(_uint_t));
-                chosen_ord = cands[best_c].method;
-                best_etree_h = cands[best_c].etree_height;
-                best_flops = cands[best_c].pred_flops;
-                best_nnz = cands[best_c].pred_nnz;
-            }
-            else
-            {
-                for (i = 0; i < n; ++i) ord_perm[i] = (_uint_t)i;
-                chosen_ord = ORDERING_NATURAL;
-            }
-
-            for (c = 0; c < n_cands; ++c) free(cands[c].perm);
         }
 
         /* Combine matching + symmetric ordering:
@@ -759,8 +337,6 @@ int HyperLU_Analyze(
             ctx->col_perm[i] = c;
             ctx->row_perm[i] = col_match[c];
         }
-BTF_ORDER_DONE:
-        ;
     }
 
     /* Finalize inverse maps and backup initial permutations */
@@ -833,13 +409,7 @@ BTF_ORDER_DONE:
         return ret;
     }
 
-    /* Pre-build exact static symbolic LU + dense supernodes for real & complex matrices
-     * so even the first HyperLU_Factorize call runs on the AVX-512F/AVX2 supernodal MF kernel! */
-    if (n > 0 && ord_mode != ORDERING_NATURAL && best_nnz <= 120000000.0)
-    {
-        if (hyperlu_symbolic_lu_static(ctx, sym_mismatch) != HYPERLU_OK)
-            ctx->has_sym_lu = 0;
-    }
+    hyperlu_prepare_numeric_plan(ctx, sym_mismatch);
 
     if (ctx->cfg[0] != 0.0) ctx->stat[0] = hyperlu_now_sec() - t0;
     return HYPERLU_OK;
@@ -952,34 +522,6 @@ static int run_parallel_refactor(HyperLUContext *ctx, const _double_t *csr_ax, i
     return HYPERLU_OK;
 }
 
-static int decide_threads(HyperLUContext *ctx, int req_threads, int is_refac)
-{
-    int use_t;
-    if (!ctx->threads_created || ctx->pool_size <= 1) return 1;
-    if (req_threads == 1) return 1;
-    if (req_threads <= 0 || req_threads > ctx->pool_size) use_t = ctx->pool_size;
-    else use_t = req_threads;
-
-    /* Automatic serial/parallel control (cfg[13] != 0):
-     * avoid thread wakeup/barrier overhead on very small matrices.
-     * Note: stat[3] stores structural (real) flop count; complex costs ~4x more! */
-    if (ctx->cfg[13] != 0.0)
-    {
-        size_t nnz_est = is_refac ? (ctx->nnz_l + ctx->nnz_u) : ctx->nnz;
-        double fl_est = ctx->stat[3] * (ctx->is_complex ? 4.0 : 1.0);
-        double min_fl = is_refac ? 4.0e6 : 5.0e6;
-        if (ctx->mf_valid && ctx->mf_is_ext && (ctx->nnz_l + ctx->nnz_u) < 400000ULL)
-            min_fl = 2.5e7;
-        if (ctx->n > 0 && ctx->stat[3] > 0.0 && (ctx->stat[3] / (double)ctx->n) < 300.0 && ctx->n < 20000)
-            min_fl = 6.0e6;
-        if (is_refac && ctx->n < 1500) return 1;
-        if (fl_est > 0.0 && fl_est < min_fl) return 1;
-        if (fl_est <= 0.0 && nnz_est < 60000) return 1;
-        if (ctx->num_levels > ctx->n / 2 && ctx->n < 2000) return 1;
-    }
-    return use_t;
-}
-
 static int factor_without_schur(HyperLUContext *ctx, const double *ax, int threads)
 {
     /* Analyze replaces the context's matrix pattern. Keep the CSR input alive
@@ -1017,7 +559,7 @@ int HyperLU_Factorize(IHyperLU inst, const _double_t ax[], int threads)
     if (ctx->cfg[0] != 0.0) t0 = hyperlu_now_sec();
     apply_input_ax(ctx, ax, &csr_ax);
 
-    use_t = decide_threads(ctx, threads, 0);
+    use_t = hyperlu_decide_threads(ctx, threads, 0);
 
     if (ctx->schur)
     {
@@ -1172,7 +714,7 @@ int HyperLU_ReFactorize(IHyperLU inst, const _double_t ax[], int threads)
     if (ctx->cfg[0] != 0.0) t0 = hyperlu_now_sec();
     apply_input_ax(ctx, ax, &csr_ax);
 
-    use_t = decide_threads(ctx, threads, 1);
+    use_t = hyperlu_decide_threads(ctx, threads, 1);
 
     if (ctx->schur)
     {
