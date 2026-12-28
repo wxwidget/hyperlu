@@ -59,7 +59,7 @@ flowchart LR
 
 Fill-in means new entries created in L and U. It adds arithmetic and memory traffic. An ordering that reduces fill can help both first factorization and repeated solves. Dense fronts can also make additional entries worthwhile if they allow more regular updates. [Algorithm citations](REFERENCES.md) · [Five-layer measurements](docs/experiments/H1-004/README.md) · [Phase 1 design roadmap](docs/phase-1-design.md)
 
-[Performance exploration roadmap](docs/performance-roadmap.md) defines the end-to-end milestones and adoption criteria against CKTSO.
+[Performance exploration roadmap](docs/performance-roadmap.md) defines the end-to-end milestones and adoption criteria against CKTSO. [Luna task cards (Chinese)](docs/luna-tasks.md) break the plan into individual experiments. Run `python3 docs/luna.py A01` to start with archived data.
 
 ## Quality and API documentation
 

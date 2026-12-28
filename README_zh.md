@@ -59,7 +59,7 @@ flowchart LR
 
 填充是指原来为零的位置在 L/U 中新增条目。排序可以减少填充和计算量，尤其影响首次分解和反复求解。对稠密前沿，少量额外填充可能换来更规则的计算。[算法引用](REFERENCES.md) · [五层架构实验](docs/experiments/H1-004/README.md) · [Phase 1 路线设计](docs/phase-1-design.md)
 
-[端到端性能探索路线](docs/performance-roadmap.md)列出对标 CKTSO 的实验、里程碑与采纳条件。
+[端到端性能探索路线](docs/performance-roadmap.md)列出对标 CKTSO 的实验、里程碑与采纳条件。 [Luna 任务卡](docs/luna-tasks.md)将研究计划拆成可单独验证的实验。运行 `python3 docs/luna.py A01` 即可从已归档的数据开始。
 
 ## 质量验证与 API 文档
 

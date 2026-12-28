@@ -65,3 +65,7 @@ python3 docs/experiments/H1-001/replay.py
 ## 第六课　从五层架构跟踪一次 Analyze
 
 打开 [H1-004](experiments/H1-004/README.md)，先手算四节点路径的候选下界，再从 HyperLU_Analyze 进入结构发现、块降阶、候选选择和符号分析。最后运行 reanalyze.c，观察改变矩阵、存储顺序和线程池状态后的求解结果。解释为什么同一个排列可以用于两个不同数值块，而它们仍须各自分解。
+
+## 实验练习　一次排序值得吗
+
+运行 `python3 docs/experiments/H1-006/replay.py`。找出 Analyze 提速超过 2×、完整工作负载反而变慢的 aft02，观察最后一次求解的路径变化。再运行 `python3 docs/luna.py A01`，用[原始步骤](experiments/H1-006/steps.csv)估算一次排序和重复更新的成本交叉点。[实验限制](experiments/H1-006/README.md)与[后续任务](performance-roadmap.md)解释如何避免把一次观察写成默认策略。
