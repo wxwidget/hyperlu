@@ -77,6 +77,10 @@ cfg[24]: >0 before Analyze enables exact local updates for serial real multifron
          Supply the full value array as usual. Unsupported plans use full replay. [default] 0
 cfg[25]: optional extra contribution cache budget in MiB, set before Analyze with cfg[24]>0.
          Excludes snapshot and temporary planning storage. [default] 0
+cfg[26]: experimental fixed-pivot rank updates for serial real multifrontal LU.
+         Set >0 before Analyze together with cfg[24]>0. Up to four small entry
+         changes per call. Check residuals as roundoff differs from replay.
+         [default] 0
 */
 
 /*-------------------------------------------------------------------------------------------------*/

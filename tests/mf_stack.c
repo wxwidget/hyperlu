@@ -133,6 +133,72 @@ static void check_local_replay(void)
     free(p.changed);
 }
 
+/* A two-terminal conductance stamp changes four slots. Both leaves
+ * publish a Schur contribution. Check that the cached one is valid even
+ * after a later ordinary replay visits only its sibling. */
+static void check_rank_path(void)
+{
+    double diag[3], d[3], u[2], l[2], cb[2], stack[1], front[24];
+    double ax[] = {2, -1, -1, 4, -1, -1, 10};
+    _uint_t children[] = {0,1}, roots[] = {0,1}, spine = 2, rel = 0;
+    _uint_t perm[] = {0,1,2};
+    HyperluMFScat scatter[] = {{0,0,0},{1,0,1},{2,1,0},
+                               {3,0,0},{4,0,1},{5,1,0},{6,0,0}};
+    HyperluMFSN nodes[3] = {0};
+    for (int i=0; i<2; ++i)
+        nodes[i] = (HyperluMFSN){.s0=i, .bs=1, .bs_ld=1, .m=1, .m_ld=1,
+            .D=d+i, .U=u+i, .L=l+i, .rel=&rel, .scats=scatter+3*i, .nscat=3,
+            .subtree_id=i, .parent=2, .spine_cb=cb+i};
+    nodes[2] = (HyperluMFSN){.s0=2, .bs=1, .bs_ld=1, .D=d+2, .nchild=2,
+        .parent=HYPERLU_EMPTY, .is_spine=1, .scats=scatter+6, .nscat=1};
+    HyperluMFPlan p = {.nsn=3, .sns=nodes, .children=children, .subtrees=roots,
+        .n_subtrees=2, .n_spine=1, .spine_order=&spine, .scat_pool=scatter,
+        .rank_enabled=1, .max_front_d=24};
+    p.cb_stacks[0]=stack;
+    p.front_bufs[0]=front;
+    p.front_caps[0]=24;
+    HyperLUContext ctx = {.mf_plan=&p, .row_perm=perm, .diag_inv=diag, .nnz=7};
+    ctx.cfg[24]=ctx.cfg[26]=1;
+    mf_plan_local_updates(&p,ctx.nnz);
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    ctx.mf_dirty=1;
+    const double delta=1.0/1024;
+    ax[0]+=delta; ax[1]-=delta; ax[2]-=delta; ax[6]+=delta;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(p.rank_used && p.rank_steps==4);
+    double c=-ax[1]*ax[2]/ax[0];
+    CHECK(fabs(cb[0]-c)<1e-14 && fabs(d[2]-(ax[6]+c-0.25))<1e-14);
+    CHECK(fabs(diag[2]*d[2]-1)<1e-14);
+    ax[3]=8;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(!p.rank_used && !p.changed[0] && fabs(d[2]-(ax[6]+c-0.125))<1e-14);
+
+    /* Trip the pivot guard at the root AFTER modifying leaf 0. The
+     * replay must repair the leaf and leave the clean sibling untouched. */
+    ax[0]=2; ax[1]=ax[2]=-1; ax[6]=0.625+delta;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(d[2]==delta);
+    ax[1]+=2*delta;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(!p.rank_used && !p.changed[1] && d[2]==2*delta && u[0]==ax[1]);
+    ax[1]=-1-2*delta;
+    CHECK(hyperlu_mf_factor_serial(&ctx,ax)==HYPERLU_ERR_NUM_SINGULAR);
+    CHECK(!ctx.mf_snapshot_valid);
+    ax[1]=-1; ax[6]=10;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(!p.rank_steps && !p.rank_used && d[2]==9.375);
+    for (int i=0; i<65; ++i)
+    {
+        ax[1] += (i%2 ? -delta : delta);
+        CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+        CHECK(p.rank_used==(i<64));
+        CHECK(fabs(d[2]-(ax[6]+ax[1]/2-0.125))<1e-14);
+    }
+    free(p.previous);
+    free(p.task);
+    free(p.changed);
+}
+
 /* Exercise both ends of a comparison block, the partial tail, and the
  * exact sparse/dense boundary. Signed zero must dirty its owner. */
 static void check_snapshot_blocks(void)
@@ -188,11 +254,40 @@ static void check_snapshot_transition(void)
     CHECK(!HyperLU_CreateThreads(h,2));
     cfg[3]=ORDERING_AMD;
     cfg[13]=0;
-    cfg[24]=1;
+    cfg[24]=cfg[26]=1;
     CHECK(!HyperLU_Analyze(h,n,ax,ai,ap,MATRIX_COLUMN_REAL,NULL,NULL,NULL,NULL));
     CHECK(!HyperLU_Factorize(h,ax,1));
     HyperLUContext *ctx = h;
     CHECK(ctx->mf_snapshot_valid);
+    ax[1]+=1.0/1024;
+    CHECK(!HyperLU_ReFactorize(h,ax,1));
+    CHECK(((HyperluMFPlan *)ctx->mf_plan)->rank_used);
+    double direct[n];
+    memcpy(direct,rhs,sizeof(direct));
+    direct[1]+=1.0/1024;
+    CHECK(!HyperLU_Solve(h,direct,NULL));
+    check_vector(direct,expected,n);
+    /* A shared two-node stamp in the first and last columns exercises
+     * distant slots, lower/upper entries and the CSC permutation. */
+    const double g=1.0/2048;
+    for (int sign=1; sign>=-1; sign-=2)
+    {
+        ax[0]+=sign*g;
+        ax[n-1]-=sign*g;
+        ax[n*(n-1)]-=sign*g;
+        ax[n*n-1]+=sign*g;
+        CHECK(!HyperLU_ReFactorize(h,ax,1));
+        CHECK(((HyperluMFPlan *)ctx->mf_plan)->rank_used);
+        for (int i=0; i<n; ++i) expected[i]=1.0+i%5;
+        for (int i=0; i<n; ++i)
+        {
+            direct[i]=0;
+            for (int j=0; j<n; ++j) direct[i]+=ax[j*n+i]*expected[j];
+        }
+        CHECK(!HyperLU_Solve(h,direct,NULL));
+        check_vector(direct,expected,n);
+    }
+    for (int i=0; i<n; ++i) expected[i]=1;
     ax[1]=3;
     CHECK(!HyperLU_ReFactorize(h,ax,1));
     CHECK(ctx->mf_snapshot_valid);
@@ -288,6 +383,7 @@ static void check_internal_checkpoint(void)
 int main(void)
 {
     check_local_replay();
+    check_rank_path();
     check_internal_checkpoint();
     check_snapshot_blocks();
     check_snapshot_transition();

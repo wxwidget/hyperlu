@@ -26,6 +26,10 @@
 #include <emmintrin.h>
 #endif
 
+/* Opt-in bounds on work and accumulated roundoff. A count above the
+ * per-call limit requests ordinary replay, never a truncated update. */
+enum { MF_RANK_LIMIT = 4, MF_RANK_REFRESH = 64 };
+
 typedef struct HyperluMFScat
 {
     size_t  ax_pos;
@@ -71,14 +75,18 @@ typedef struct HyperluMFPlan
     _uint_t *cols_pool;
     _uint_t *rel_pool;
     HyperluMFScat *scat_pool;
-    /* Optional serial reuse. task[q] maps a CSR slot to its owning front
-     * with checkpoints, otherwise to its coarse task. */
+    /* CSR slot -> coarse task, front with checkpoints, or exact scatter
+     * offset for rank updates. The latter uses the existing index budget. */
     double *previous;
     _uint_t *task;
     unsigned char *changed;
     double *checkpoint_pool;
     size_t checkpoint_bytes;
     int partial_replay;
+    int rank_enabled, rank_used;
+    size_t rank_steps;
+    size_t rank_count, rank_pos[MF_RANK_LIMIT];
+    double rank_delta[MF_RANK_LIMIT];
     double  *lu_pool;     /* single 32-byte aligned buffer holding all D, U, L */
     size_t   lu_pool_sz;
     double  *spine_pool;  /* single 32-byte aligned buffer holding spine CBs */
@@ -884,8 +892,9 @@ static void mf_plan_checkpoints(HyperluMFPlan *p, size_t nnz, double mib)
             offset += (size_t)sn->m * sn->m_ld;
         }
         /* Mark from the actual input owner, including internal task cuts. */
-        for (_uint_t j = 0; j < sn->nscat; ++j)
-            p->task[sn->scats[j].ax_pos] = s;
+        if (!p->rank_enabled)
+            for (_uint_t j = 0; j < sn->nscat; ++j)
+                p->task[sn->scats[j].ax_pos] = s;
     }
 }
 
@@ -907,7 +916,7 @@ static void mf_plan_local_updates(HyperluMFPlan *p, size_t nnz)
         {
             size_t q = sn->scats[j].ax_pos;
             if (q >= nnz || task[q] != HYPERLU_EMPTY) goto fallback;
-            task[q] = root;
+            task[q] = p->rank_enabled ? (_uint_t)(sn->scats+j-p->scat_pool) : root;
         }
     }
     p->previous = previous;
@@ -920,6 +929,20 @@ fallback:
     free(changed);
 }
 
+/* Scatter buckets are contiguous and ordered by front id. Find the
+ * last bucket starting at or before this entry, skipping empty buckets. */
+static _uint_t mf_rank_owner(const HyperluMFPlan *p, _uint_t index)
+{
+    _uint_t lo = 0, hi = p->nsn;
+    while (hi - lo > 1)
+    {
+        _uint_t mid = lo + (hi-lo)/2;
+        if (p->sns[mid].scats <= p->scat_pool + index) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
 /* Exact bitwise comparison also detects signed-zero changes. An early
  * exit can only request a complete replay, never accept partial work.
  * Mark the ancestor closure because a front reads all child outputs. */
@@ -927,6 +950,7 @@ static int mf_mark_updates(HyperluMFPlan *p, const double *ax, size_t nnz)
 {
     memset(p->changed, 0, p->nsn);
     size_t changes = 0;
+    p->rank_count = 0;
     /* Skip equal blocks using the platform memcmp implementation.
      * Patch the private snapshot in place. On a rejected scan the caller
      * performs a full replay. A failed replay leaves the snapshot invalid. */
@@ -939,6 +963,23 @@ static int mf_mark_updates(HyperluMFPlan *p, const double *ax, size_t nnz)
             if (!memcmp(ax+i, p->previous+i, sizeof(double))) continue;
             _uint_t s = p->task[i];
             if (s == HYPERLU_EMPTY || ++changes > 1024) return 0;
+            if (p->rank_enabled)
+            {
+                s = mf_rank_owner(p, s);
+                if (changes <= MF_RANK_LIMIT && p->rank_count < MF_RANK_LIMIT)
+                {
+                    double delta = ax[i] - p->previous[i];
+                    if (!isfinite(delta) || delta == 0 || fabs(delta) > 0.01*fabs(p->previous[i]))
+                        p->rank_count = MF_RANK_LIMIT + 1;
+                    else
+                    {
+                        p->rank_pos[changes-1] = i;
+                        p->rank_delta[changes-1] = delta;
+                        p->rank_count = changes;
+                    }
+                }
+                else p->rank_count = MF_RANK_LIMIT + 1;
+            }
             memcpy(p->previous+i, ax+i, sizeof(double));
             while (s != HYPERLU_EMPTY && !p->changed[s])
             {
@@ -1228,6 +1269,7 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
             if (sn->is_spine || (sn->parent != HYPERLU_EMPTY && p->sns[sn->parent].is_spine))
                 sp_tot += (((size_t)sn->m * sn->m_ld + 3U) & ~3ULL);
         }
+        p->rank_enabled = ctx->cfg[24] > 0 && ctx->cfg[26] > 0;
         if (ctx->cfg[24] > 0) mf_plan_local_updates(p, ctx->nnz);
         mf_sort_subtrees(p->sns, p->subtrees, ch_cnt, p->n_subtrees);
 
@@ -1685,6 +1727,113 @@ static inline int mf_barrier_wait(HyperluMFPlan *p, int threads)
  * Public Entry Points: Serial & Parallel Multifrontal Factorize + Solve
  * ============================================================================ */
 
+/* Rank-one modification of a fixed-pivot LU. At pivot k the remaining
+ * perturbation is x*y'. For the old column l and updated pivot row u',
+ * beta = y[k]/d', x_tail -= l*x[k], l += beta*x_tail, y_tail -= beta*u'.
+ * The Schur perturbation is again an outer product (see C10-012).
+ * Process L by rows, consuming each old multiplier before overwriting it. */
+static inline int mf_rank_lower(double *l, _uint_t count, double *x,
+                                const double *beta, _uint_t row)
+{
+    double v = x[row];
+    for (_uint_t k = 0; k < count; ++k)
+    {
+        v -= l[k] * x[k];
+        l[k] += beta[k] * v;
+        if (!isfinite(l[k])) return 0;
+    }
+    x[row] = v;
+    return isfinite(v);
+}
+
+static inline int mf_rank_upper(double *__restrict u, double *__restrict y,
+                                _uint_t n, double alpha, double beta)
+{
+    int valid = 1;
+    for (_uint_t j = 0; j < n; ++j)
+    {
+        u[j] += alpha * y[j];
+        y[j] -= beta * u[j];
+        valid &= isfinite(u[j]) & isfinite(y[j]);
+    }
+    return valid;
+}
+
+/* Each trailing row is independent, unlike the pivot sequence. Keep
+ * unit-stride streams and accumulate the finite check as a reduction. */
+static inline int mf_rank_add(double *__restrict out, const double *__restrict y,
+                              _uint_t n, double alpha)
+{
+    int valid = 1;
+    for (_uint_t j=0; j<n; ++j)
+    {
+        out[j] += alpha * y[j];
+        valid &= isfinite(out[j]);
+    }
+    return valid;
+}
+
+/* The front workspace is idle during a rank update. Its F^2 + 16
+ * doubles cover two alternating pairs of F-vectors plus beta. */
+static int mf_rank_one(HyperLUContext *ctx, HyperluMFPlan *p, size_t pos, double delta)
+{
+    _uint_t s = mf_rank_owner(p, p->task[pos]);
+    const HyperluMFSN *owner = p->sns + s;
+    const HyperluMFScat *entry = p->scat_pool + p->task[pos];
+    /* F is the largest front width in the plan. The stack bound follows
+     * from F^2 + 16 >= 5F for every positive integer F. */
+    size_t width = p->max_front_d / 5;
+    double *x = p->front_bufs[0], *y = x + width;
+    double *nx = y + width, *ny = nx + width, *beta = ny + width;
+    memset(x, 0, (owner->bs + owner->m) * sizeof(double));
+    memset(y, 0, (owner->bs + owner->m) * sizeof(double));
+    x[entry->r] = delta;
+    y[entry->c] = 1;
+    for (;;)
+    {
+        HyperluMFSN *sn = p->sns + s;
+        _uint_t b = sn->bs, m = sn->m;
+        for (_uint_t k=0; k<b; ++k)
+        {
+            double *row = sn->D + (size_t)k * sn->bs_ld;
+            if (!mf_rank_lower(row, k, x, beta, k)) return 0;
+            double d = row[k] + x[k]*y[k];
+            /* Reject cancellation, large growth and non-finite arithmetic.
+             * The caller reassembles the entire marked closure on rejection. */
+            if (!isfinite(d) || d == 0 || fabs(d-row[k]) > 0.25*fabs(row[k])) return 0;
+            double inv = 1.0/d;
+            beta[k] = y[k]*inv;
+            if (!isfinite(inv) || !isfinite(beta[k])) return 0;
+            row[k] = d;
+            ctx->diag_inv[sn->s0+k] = inv;
+            if (!mf_rank_upper(row+k+1, y+k+1, b-k-1, x[k], beta[k])) return 0;
+            if (m && !mf_rank_upper(sn->U+(size_t)k*m, y+b, m, x[k], beta[k])) return 0;
+        }
+        for (_uint_t i=0; i<m; ++i)
+            if (!mf_rank_lower(sn->L+(size_t)i*sn->bs_ld, b, x, beta, b+i)) return 0;
+
+        /* Persistent contributions must match the new factors even when
+         * the next call takes the ordinary cached replay path. */
+        if (sn->spine_cb)
+        {
+            for (_uint_t i=0; i<m; ++i)
+                if (!mf_rank_add(sn->spine_cb + (size_t)i*sn->m_ld, y+b, m, x[b+i])) return 0;
+        }
+        if (!m || sn->parent == HYPERLU_EMPTY) return 1;
+        s = sn->parent;
+        size_t len = p->sns[s].bs + p->sns[s].m;
+        memset(nx, 0, len*sizeof(double));
+        memset(ny, 0, len*sizeof(double));
+        for (_uint_t j=0; j<m; ++j)
+        {
+            nx[sn->rel[j]] = x[b+j];
+            ny[sn->rel[j]] = y[b+j];
+        }
+        double *tmp = x; x = nx; nx = tmp;
+        tmp = y; y = ny; ny = tmp;
+    }
+}
+
 int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
 {
     HyperluMFPlan *p = (HyperluMFPlan *)ctx->mf_plan;
@@ -1705,6 +1854,28 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
     p->par_ax = ax;
     p->par_error = HYPERLU_OK;
     p->par_sing_row = 0;
+
+    p->rank_used = 0;
+    /* A full refresh also rebuilds all persistent contribution blocks. */
+    if (!local || (p->rank_steps && p->rank_steps + p->rank_count > MF_RANK_REFRESH))
+    {
+        local = p->partial_replay = 0;
+        p->rank_steps = 0;
+    }
+    else if (p->rank_enabled && ctx->cfg[26] > 0 && p->rank_count && p->rank_count <= MF_RANK_LIMIT)
+    {
+        size_t j = 0;
+        for (; j < p->rank_count; ++j)
+            if (!mf_rank_one(ctx, p, p->rank_pos[j], p->rank_delta[j])) break;
+        if (j == p->rank_count)
+        {
+            p->rank_used = 1;
+            p->rank_steps += j;
+            goto commit_snapshot;
+        }
+        /* Every touched node is marked. Ordinary replay discards partial
+         * writes and can still reuse unchanged siblings. */
+    }
 
     /* Run all coarse subtrees */
     for (i = 0; i < p->n_subtrees; ++i)
@@ -1729,6 +1900,7 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
             mf_finish_cb(M, ld, sn, last_b0, sn->spine_cb, 0, sn->m);
     }
 
+commit_snapshot:
     if (track)
     {
         if (!local) memcpy(p->previous, ax, ctx->nnz * sizeof(double));
