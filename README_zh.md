@@ -8,6 +8,8 @@
 
 [最新单线程系统报告](docs/experiments/C10-001/README.md) · 首次加十次平滑变系数更新，固定右端项。48 个共同完成的配对中，实验版直接 LU 为 CKTSO 的 **2.158×**，仅返回解的预测修正为 **3.495×**。三种流程完整通过数分别为直接 LU 50/51、预测修正 51/51、CKTSO 48/51。全量为单轮。[逐例明细](docs/experiments/C10-001/results.md)
 
+[首解与复用实验](docs/experiments/C10-002/README.md) · 21 个开发集问题三轮配对，双候选排序相对原预测修正端到端加速 1.1495×。默认算法保持不变。
+
 ## 跑通第一个方程组
 
 在 Linux 上安装 C/C++ 编译器和 GNU Make。Debian/Ubuntu 可安装 build-essential。默认构建面向支持 AVX2 和 FMA 的 x86-64。
