@@ -85,9 +85,11 @@ static void serial_order_probe(void)
         expected[i] = 1;
     }
     ap[n] = nz;
-    for (int round = 0; round < 2; ++round)
+    CHECK(cfg[27] == 0);
+    for (int round = 0; round < 3; ++round)
     {
-        cfg[22] = -round;
+        cfg[27] = round != 0;
+        cfg[22] = round == 2 ? -1 : 0;
         for (int step = 0; step < 3; ++step)
         {
             for (_uint_t i = 0; i < n; ++i)
@@ -103,6 +105,7 @@ static void serial_order_probe(void)
             {
                 CHECK(HyperLU_Analyze(solver, n, ax, ai, ap, MATRIX_ROW_REAL,
                                       NULL, NULL, NULL, NULL) == 0);
+                if (round == 1) CHECK(stats[16] == ORDERING_AMO2);
 #ifdef HYPERLU_TRY_AMO2
                 if (!round) CHECK(stats[16] == ORDERING_AMO2);
 #endif

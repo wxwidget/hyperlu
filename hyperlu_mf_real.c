@@ -28,7 +28,7 @@
 
 /* Opt-in bounds on work and accumulated roundoff. A count above the
  * per-call limit requests ordinary replay, never a truncated update. */
-enum { MF_RANK_LIMIT = 4, MF_RANK_REFRESH = 64 };
+enum { MF_EDIT_LIMIT = 16, MF_RANK_LIMIT = 4, MF_RANK_REFRESH = 64 };
 
 typedef struct HyperluMFScat
 {
@@ -85,8 +85,8 @@ typedef struct HyperluMFPlan
     int partial_replay;
     int rank_enabled, rank_used;
     size_t rank_steps;
-    size_t rank_count, rank_pos[MF_RANK_LIMIT];
-    double rank_delta[MF_RANK_LIMIT];
+    size_t rank_count, rank_pos[MF_EDIT_LIMIT];
+    double rank_delta[MF_EDIT_LIMIT];
     double  *lu_pool;     /* single 32-byte aligned buffer holding all D, U, L */
     size_t   lu_pool_sz;
     double  *spine_pool;  /* single 32-byte aligned buffer holding spine CBs */
@@ -966,11 +966,11 @@ static int mf_mark_updates(HyperluMFPlan *p, const double *ax, size_t nnz)
             if (p->rank_enabled)
             {
                 s = mf_rank_owner(p, s);
-                if (changes <= MF_RANK_LIMIT && p->rank_count < MF_RANK_LIMIT)
+                if (changes <= MF_EDIT_LIMIT && p->rank_count < MF_EDIT_LIMIT)
                 {
                     double delta = ax[i] - p->previous[i];
                     if (!isfinite(delta) || delta == 0 || fabs(delta) > 0.01*fabs(p->previous[i]))
-                        p->rank_count = MF_RANK_LIMIT + 1;
+                        p->rank_count = MF_EDIT_LIMIT + 1;
                     else
                     {
                         p->rank_pos[changes-1] = i;
@@ -978,7 +978,7 @@ static int mf_mark_updates(HyperluMFPlan *p, const double *ax, size_t nnz)
                         p->rank_count = changes;
                     }
                 }
-                else p->rank_count = MF_RANK_LIMIT + 1;
+                else p->rank_count = MF_EDIT_LIMIT + 1;
             }
             memcpy(p->previous+i, ax+i, sizeof(double));
             while (s != HYPERLU_EMPTY && !p->changed[s])
@@ -1773,13 +1773,107 @@ static inline int mf_rank_add(double *__restrict out, const double *__restrict y
     return valid;
 }
 
+/* An absolute slot change is one sparse outer product. Exact signed
+ * rectangles (including a two-terminal conductance stamp) need only one
+ * product. Never round nearly matching differences into a rectangle. */
+typedef struct MFTerm
+{
+    _uint_t owner, row, col;
+    double delta;
+} MFTerm;
+
+typedef struct MFProduct
+{
+    _uint_t owner;
+    size_t count;
+    MFTerm terms[MF_EDIT_LIMIT];
+} MFProduct;
+
+static _uint_t mf_global_step(const HyperluMFSN *sn, _uint_t i)
+{
+    return i < sn->bs ? sn->s0 + i : sn->cols[i-sn->bs];
+}
+
+static _uint_t mf_local_step(const HyperluMFSN *sn, _uint_t step)
+{
+    if (step >= sn->s0 && step-sn->s0 < sn->bs) return step-sn->s0;
+    for (_uint_t i=0; i<sn->m; ++i)
+        if (sn->cols[i] == step) return sn->bs+i;
+    return HYPERLU_EMPTY;
+}
+
+/* Pack disjoint signed rectangles first. Leftovers sharing a row can
+ * share one product as well. The actual stored deltas are authoritative.
+ * When a support cannot be embedded in the earliest front, replay. */
+static size_t mf_compile_products(const HyperluMFPlan *p, MFProduct *out)
+{
+    MFTerm terms[MF_EDIT_LIMIT];
+    unsigned used = 0;
+    size_t n = p->rank_count, count = 0;
+    for (size_t i=0; i<n; ++i)
+    {
+        _uint_t offset = p->task[p->rank_pos[i]];
+        _uint_t owner = mf_rank_owner(p, offset);
+        const HyperluMFSN *sn = p->sns + owner;
+        const HyperluMFScat *sc = p->scat_pool + offset;
+        terms[i] = (MFTerm){owner, mf_global_step(sn,sc->r),
+                           mf_global_step(sn,sc->c), p->rank_delta[i]};
+    }
+    for (size_t i=0; i<n; ++i)
+    {
+        if (used & (1u<<i)) continue;
+        if (count == MF_RANK_LIMIT) return 0;
+        MFProduct *g = out + count++;
+        g->terms[0] = terms[i];
+        g->count = 1;
+        used |= 1u<<i;
+        for (size_t j=i+1; j<n && g->count==1; ++j)
+        {
+            if ((used & (1u<<j)) || terms[j].row != terms[i].row ||
+                terms[j].delta != -terms[i].delta) continue;
+            for (size_t k=i+1; k<n && g->count==1; ++k)
+            {
+                if ((used & (1u<<k)) || terms[k].col != terms[i].col ||
+                    terms[k].delta != -terms[i].delta) continue;
+                for (size_t l=i+1; l<n; ++l)
+                {
+                    if ((used & (1u<<l)) || terms[l].row != terms[k].row ||
+                        terms[l].col != terms[j].col || terms[l].delta != terms[i].delta)
+                        continue;
+                    g->terms[1]=terms[j]; g->terms[2]=terms[k]; g->terms[3]=terms[l];
+                    g->count=4;
+                    used |= (1u<<j) | (1u<<k) | (1u<<l);
+                    break;
+                }
+            }
+        }
+        if (g->count==1)
+            for (size_t j=i+1; j<n; ++j)
+                if (!(used & (1u<<j)) && terms[j].row == terms[i].row)
+                {
+                    g->terms[g->count++] = terms[j];
+                    used |= 1u<<j;
+                }
+        g->owner = terms[i].owner;
+        for (size_t j=1; j<g->count; ++j)
+            if (g->terms[j].owner < g->owner) g->owner = g->terms[j].owner;
+        for (size_t j=0; j<g->count; ++j)
+        {
+            MFTerm *t = g->terms + j;
+            t->row = mf_local_step(p->sns + g->owner,t->row);
+            t->col = mf_local_step(p->sns + g->owner,t->col);
+            if (t->row == HYPERLU_EMPTY || t->col == HYPERLU_EMPTY) return 0;
+        }
+    }
+    return count;
+}
+
 /* The front workspace is idle during a rank update. Its F^2 + 16
  * doubles cover two alternating pairs of F-vectors plus beta. */
-static int mf_rank_one(HyperLUContext *ctx, HyperluMFPlan *p, size_t pos, double delta)
+static int mf_rank_one(HyperLUContext *ctx, HyperluMFPlan *p, MFProduct *g)
 {
-    _uint_t s = mf_rank_owner(p, p->task[pos]);
+    _uint_t s = g->owner;
     const HyperluMFSN *owner = p->sns + s;
-    const HyperluMFScat *entry = p->scat_pool + p->task[pos];
     /* F is the largest front width in the plan. The stack bound follows
      * from F^2 + 16 >= 5F for every positive integer F. */
     size_t width = p->max_front_d / 5;
@@ -1787,8 +1881,24 @@ static int mf_rank_one(HyperLUContext *ctx, HyperluMFPlan *p, size_t pos, double
     double *nx = y + width, *ny = nx + width, *beta = ny + width;
     memset(x, 0, (owner->bs + owner->m) * sizeof(double));
     memset(y, 0, (owner->bs + owner->m) * sizeof(double));
-    x[entry->r] = delta;
-    y[entry->c] = 1;
+    MFTerm *t = g->terms;
+    if (g->count == 1)
+    {
+        x[t[0].row] = t[0].delta;
+        y[t[0].col] = 1;
+    }
+    else if (g->count == 4 && t[0].row != t[2].row)
+    {
+        x[t[0].row] = t[0].delta;
+        x[t[2].row] = -t[0].delta;
+        y[t[0].col] = 1;
+        y[t[1].col] = -1;
+    }
+    else
+    {
+        x[t[0].row] = 1;
+        for (size_t j=0; j<g->count; ++j) y[t[j].col] = t[j].delta;
+    }
     for (;;)
     {
         HyperluMFSN *sn = p->sns + s;
@@ -1818,6 +1928,23 @@ static int mf_rank_one(HyperLUContext *ctx, HyperluMFPlan *p, size_t pos, double
         {
             for (_uint_t i=0; i<m; ++i)
                 if (!mf_rank_add(sn->spine_cb + (size_t)i*sn->m_ld, y+b, m, x[b+i])) return 0;
+        }
+        /* A merged product includes direct input terms owned by later
+         * fronts. They travel in x*y but must NOT enter a child's saved
+         * contribution: the parent will scatter them again on replay. */
+        for (size_t j=0; j<g->count; ++j)
+        {
+            if (t[j].owner <= s) continue;
+            if (t[j].row < b || t[j].col < b || sn->parent == HYPERLU_EMPTY) return 0;
+            _uint_t r = t[j].row-b, c = t[j].col-b;
+            if (sn->spine_cb)
+            {
+                double *slot = sn->spine_cb + (size_t)r * sn->m_ld + c;
+                *slot -= t[j].delta;
+                if (!isfinite(*slot)) return 0;
+            }
+            t[j].row = sn->rel[r];
+            t[j].col = sn->rel[c];
         }
         if (!m || sn->parent == HYPERLU_EMPTY) return 1;
         s = sn->parent;
@@ -1856,20 +1983,23 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
     p->par_sing_row = 0;
 
     p->rank_used = 0;
-    /* A full refresh also rebuilds all persistent contribution blocks. */
-    if (!local || (p->rank_steps && p->rank_steps + p->rank_count > MF_RANK_REFRESH))
+    MFProduct products[MF_RANK_LIMIT];
+    size_t ranks = local && p->rank_enabled && ctx->cfg[26] > 0 &&
+                   p->rank_count && p->rank_count <= MF_EDIT_LIMIT ?
+                   mf_compile_products(p, products) : 0;
+    if (!local || p->rank_steps + ranks > MF_RANK_REFRESH)
     {
         local = p->partial_replay = 0;
         p->rank_steps = 0;
     }
-    else if (p->rank_enabled && ctx->cfg[26] > 0 && p->rank_count && p->rank_count <= MF_RANK_LIMIT)
+    else if (ranks)
     {
         size_t j = 0;
-        for (; j < p->rank_count; ++j)
-            if (!mf_rank_one(ctx, p, p->rank_pos[j], p->rank_delta[j])) break;
-        if (j == p->rank_count)
+        for (; j < ranks; ++j)
+            if (!mf_rank_one(ctx, p, products+j)) break;
+        if (j == ranks)
         {
-            p->rank_used = 1;
+            p->rank_used = (int)j;
             p->rank_steps += j;
             goto commit_snapshot;
         }
@@ -2878,7 +3008,8 @@ int hyperlu_mf_solve_real(HyperLUContext *ctx, const double *b, double *x, int t
             {
                 double v = y[s0 + r];
                 const double *dr = D + (size_t)r * bld;
-                for (c = 0; c < r; ++c) v -= dr[c] * y[s0 + c];
+                if (r >= 16) v -= mf_dot_pd(dr, y+s0, r);
+                else for (c = 0; c < r; ++c) v -= dr[c] * y[s0 + c];
                 y[s0 + r] = v;
             }
             if (m > 0)
@@ -2968,25 +3099,29 @@ int hyperlu_mf_solve_real(HyperLUContext *ctx, const double *b, double *x, int t
                     {
                         double v0 = y[s0 + ru0] - s0v;
                         const double *d0 = D + (size_t)ru0 * bld;
-                        for (c = ru0 + 1; c < bs; ++c) v0 -= d0[c] * y[s0 + c];
+                        if (bs-ru0 > 16) v0 -= mf_dot_pd(d0+ru0+1, y+s0+ru0+1, bs-ru0-1);
+                        else for (c = ru0 + 1; c < bs; ++c) v0 -= d0[c] * y[s0 + c];
                         y[s0 + ru0] = v0 * diag_inv[s0 + ru0];
                     }
                     {
                         double v1 = y[s0 + ru1] - s1v;
                         const double *d1 = D + (size_t)ru1 * bld;
-                        for (c = ru1 + 1; c < bs; ++c) v1 -= d1[c] * y[s0 + c];
+                        if (bs-ru1 > 16) v1 -= mf_dot_pd(d1+ru1+1, y+s0+ru1+1, bs-ru1-1);
+                        else for (c = ru1 + 1; c < bs; ++c) v1 -= d1[c] * y[s0 + c];
                         y[s0 + ru1] = v1 * diag_inv[s0 + ru1];
                     }
                     {
                         double v2 = y[s0 + ru2] - s2v;
                         const double *d2 = D + (size_t)ru2 * bld;
-                        for (c = ru2 + 1; c < bs; ++c) v2 -= d2[c] * y[s0 + c];
+                        if (bs-ru2 > 16) v2 -= mf_dot_pd(d2+ru2+1, y+s0+ru2+1, bs-ru2-1);
+                        else for (c = ru2 + 1; c < bs; ++c) v2 -= d2[c] * y[s0 + c];
                         y[s0 + ru2] = v2 * diag_inv[s0 + ru2];
                     }
                     {
                         double v3 = y[s0 + ru3] - s3v;
                         const double *d3 = D + (size_t)ru3 * bld;
-                        for (c = ru3 + 1; c < bs; ++c) v3 -= d3[c] * y[s0 + c];
+                        if (bs-ru3 > 16) v3 -= mf_dot_pd(d3+ru3+1, y+s0+ru3+1, bs-ru3-1);
+                        else for (c = ru3 + 1; c < bs; ++c) v3 -= d3[c] * y[s0 + c];
                         y[s0 + ru3] = v3 * diag_inv[s0 + ru3];
                     }
                 }
@@ -3012,7 +3147,9 @@ int hyperlu_mf_solve_real(HyperLUContext *ctx, const double *b, double *x, int t
                     const double *ur = U + (size_t)r * uld;
                     for (i = 0; i < m; ++i) v -= ur[i] * y[cols[i]];
                 }
-                for (c = (_uint_t)r + 1; c < bs; ++c) v -= dr[c] * y[s0 + c];
+                if (bs-(_uint_t)r > 16)
+                    v -= mf_dot_pd(dr+r+1, y+s0+r+1, bs-(_uint_t)r-1);
+                else for (c = (_uint_t)r + 1; c < bs; ++c) v -= dr[c] * y[s0 + c];
                 y[s0 + (_uint_t)r] = v * diag_inv[s0 + (_uint_t)r];
             }
         }

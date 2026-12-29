@@ -4,24 +4,11 @@
 
 **Direct sparse LU for circuits and engineering simulations.** HyperLU solves real and complex systems Ax = b, including nonsymmetric matrices. The MIT-licensed C core builds on Linux without an external solver library.
 
-**2.15× the speed of CKTSO for the first solve plus ten coefficient updates.** In a single same-host run across dev, heldout, and blind, HyperLU was faster in 45 of 49 valid pairs. Both solvers requested four numerical threads under a two-CPU quota. The full report includes the two excluded cases and links to the raw timings. [End-to-end results](#end-to-end-performance)
+**One thread, first solve plus ten single-entry updates.** HyperLU with timed residual checks and selective refinement completed **51/51** cases. CKTSO completed **49/51**. On those 49 common successes, HyperLU was **3.34×** as fast overall (geometric mean), winning 48 and reaching 10× on three. The experimental configuration without the residual guard passed 48/51. This was a single run per configuration. The ordering screen was revised after a blind timeout, so these results measure regression performance. [Method and raw data](docs/experiments/C10-013/README.md) · [All 51 cases](docs/experiments/C10-013/results.md)
 
-**Small changes over many solves.** With one changed coefficient per step, HyperLU ran **14.94×** as fast as CKTSO over the first solve and 100 updates. All six real multifrontal dev cases exceeded 10× in a single-thread trial. Both solvers completed 6/6. The separate 16-step run reached 7.97×. Set `cfg[24] = 1; cfg[25] = 64; cfg[26] = 1;` before Analyze to try [rank-one LU updates](docs/experiments/C10-012/README.md). This experimental mode is off by default. Check residuals. With 32 changes per step it fell back to replay and ran about 5% slower than the prior mode.
+**Changing a few circuit elements?** Before Analyze, set `cfg[24] = 1; cfg[26] = 1;` for experimental serial real multifrontal updates. Two simulated conductance changes can touch eight entries but require just two outer products. On six development matrices this accelerated refactorization by **4.98×** and refactorization plus solve by **2.47×** against ungrouped HyperLU (median of three runs with a 64 MiB cache). Exact floating-point differences matter. Check residuals.
 
-**Changing just a few coefficients?** Set `cfg[24] = 1` before Analyze to try [incremental LU](docs/experiments/C10-008/README.md) on serial real multifrontal problems. With one changed entry per step on six development matrices, the first solve plus 20 updates ran **2.161×** as fast as full HyperLU and **4.537×** as fast as CKTSO. With 32 scattered changes per step, the six-step speedup over full HyperLU was only 1.015×. This mode is off by default.
-
-**32 scattered edits per step.** Set `cfg[24] = 1; cfg[25] = 64;` before Analyze to try [budgeted subtree caching](docs/experiments/C10-009/README.md). In a single-thread run on six dev matrices, first solve plus 24 updates was **1.157×** as fast as coarse incremental LU and **2.708×** as fast as CKTSO (6/6 solved by each). The first solve was slower than coarse LU in all six cases. Allow up to 64 MiB extra per plan and leave this off for bulk changes.
-
-[Single-entry update study](docs/experiments/C10-010/README.md) · On six dev cases, one thread and a 64 MiB cache budget, the first solve plus 16 updates ran **4.893×** as fast as CKTSO in one trial (6/6 solved by both). Writing only changed snapshot entries improved paired refactor time by 1.099× against the previous version. End-to-end gains over that version varied across runs.
-
-[New single-thread study](docs/experiments/C10-001/README.md) · On 48 complete pairs with CKTSO, experimental direct LU reached **2.158×** and solution-only prediction and correction reached **3.495×**. The three workflows completed 50/51, 51/51 and 48/51 cases for direct LU, prediction and CKTSO, respectively. The study uses one run per matrix with ten smooth coefficient updates and a fixed RHS. [Per-case results](docs/experiments/C10-001/results.md)
-[Cold solve and changing values](docs/experiments/C10-003/README.md) · One thread, 21 development cases, strict LU and solution-only reuse.
-
-[Strict refactorization study](docs/experiments/C10-006/README.md) · Fused AVX-512 writes improved isolated refactorization by 1.024× on six real multifrontal cases. The study also reports a 21-case comparison with CKTSO.
-
-[Panel updates](docs/experiments/C10-007/README.md) · Deferring trailing updates and solving in column strips improved isolated refactorization by 1.029× over the preceding kernel on six real matrices.
-
-[Follow-up experiments](docs/experiments/C10-002/README.md) · Two ordering candidates improved end-to-end time by a factor of 1.1495 on 21 development cases over three paired trials. Defaults remain unchanged.
+Earlier studies · [C10-012](docs/experiments/C10-012/README.md) · [C10-008](docs/experiments/C10-008/README.md) · [C10-009](docs/experiments/C10-009/README.md) · [C10-010](docs/experiments/C10-010/README.md) · [C10-001](docs/experiments/C10-001/README.md) · [C10-003](docs/experiments/C10-003/README.md) · [C10-006](docs/experiments/C10-006/README.md) · [C10-007](docs/experiments/C10-007/README.md) · [C10-002](docs/experiments/C10-002/README.md)
 
 ## Get your first solution
 

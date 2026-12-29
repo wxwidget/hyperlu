@@ -78,9 +78,12 @@ cfg[24]: >0 before Analyze enables exact local updates for serial real multifron
 cfg[25]: optional extra contribution cache budget in MiB, set before Analyze with cfg[24]>0.
          Excludes snapshot and temporary planning storage. [default] 0
 cfg[26]: experimental fixed-pivot rank updates for serial real multifrontal LU.
-         Set >0 before Analyze together with cfg[24]>0. Up to four small entry
-         changes per call. Check residuals as roundoff differs from replay.
-         [default] 0
+         Set >0 before Analyze together with cfg[24]>0. Up to 16 small slot
+         changes may form up to four outer products. Check residuals as
+         roundoff differs from replay. [default] 0
+cfg[27]: >0 before Analyze enables a two-method ordering shortlist when using
+         ORDERING_BEST_SEQUENTIAL, flop scoring and graphs larger than 512.
+         If both exceed the cost budget, all methods compete. May increase fill. [default] 0
 */
 
 /*-------------------------------------------------------------------------------------------------*/

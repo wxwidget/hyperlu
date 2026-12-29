@@ -1,0 +1,4 @@
+split,matrix,solver,threads,trial,first,updates,complete,status,exit_status,completed_updates,max_residual
+retry,twotone,hyperlu,1,1,825.671736995,544.979166006,1370.650903001,ok,ok,10,2.9881030223265313e-16
+retry,qc2534,hyperlu,1,1,241.708051006,890.382345986,1132.090396992,ok,ok,10,5.064323951880497e-16
+retry,circuit_3,hyperlu,1,1,8.095822996,6.337437007,14.433260003000001,ok,ok,10,4.897092013331079e-16

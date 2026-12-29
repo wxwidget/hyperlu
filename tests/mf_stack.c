@@ -147,7 +147,7 @@ static void check_rank_path(void)
     HyperluMFSN nodes[3] = {0};
     for (int i=0; i<2; ++i)
         nodes[i] = (HyperluMFSN){.s0=i, .bs=1, .bs_ld=1, .m=1, .m_ld=1,
-            .D=d+i, .U=u+i, .L=l+i, .rel=&rel, .scats=scatter+3*i, .nscat=3,
+            .D=d+i, .U=u+i, .L=l+i, .cols=&spine, .rel=&rel, .scats=scatter+3*i, .nscat=3,
             .subtree_id=i, .parent=2, .spine_cb=cb+i};
     nodes[2] = (HyperluMFSN){.s0=2, .bs=1, .bs_ld=1, .D=d+2, .nchild=2,
         .parent=HYPERLU_EMPTY, .is_spine=1, .scats=scatter+6, .nscat=1};
@@ -165,7 +165,7 @@ static void check_rank_path(void)
     const double delta=1.0/1024;
     ax[0]+=delta; ax[1]-=delta; ax[2]-=delta; ax[6]+=delta;
     CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
-    CHECK(p.rank_used && p.rank_steps==4);
+    CHECK(p.rank_used==1 && p.rank_steps==1);
     double c=-ax[1]*ax[2]/ax[0];
     CHECK(fabs(cb[0]-c)<1e-14 && fabs(d[2]-(ax[6]+c-0.25))<1e-14);
     CHECK(fabs(diag[2]*d[2]-1)<1e-14);
@@ -287,6 +287,59 @@ static void check_snapshot_transition(void)
         CHECK(!HyperLU_Solve(h,direct,NULL));
         check_vector(direct,expected,n);
     }
+    /* Four disjoint devices, including non-adjacent slots. Each pair
+     * contributes exactly one signed rectangle in permuted coordinates. */
+    HyperluMFPlan *plan=ctx->mf_plan;
+    for (int sign=1; sign>=-1; sign-=2)
+    {
+        for (int k=0; k<4; ++k)
+        {
+            int a=k*17, b=n-1-k*11;
+            double change=sign*g*(k+1);
+            ax[a*n+a]+=change; ax[b*n+b]+=change;
+            ax[a*n+b]-=change; ax[b*n+a]-=change;
+        }
+        CHECK(!HyperLU_ReFactorize(h,ax,1));
+        CHECK(plan->rank_used==4 && plan->rank_count==16);
+        for (int i=0; i<n; ++i)
+        {
+            direct[i]=0;
+            for (int j=0; j<n; ++j) direct[i]+=ax[j*n+i]*expected[j];
+        }
+        CHECK(!HyperLU_Solve(h,direct,NULL));
+        check_vector(direct,expected,n);
+    }
+    /* Two devices sharing a node stamp the same diagonal twice. The
+     * combined matrix has seven changes and three independent row writes. */
+    for (int sign=1; sign>=-1; sign-=2)
+    {
+        for (int j=1; j<=2; ++j)
+        {
+            ax[0]+=sign*g;
+            ax[j]-=sign*g;
+            ax[n*j]-=sign*g;
+            ax[n*j+j]+=sign*g;
+        }
+        CHECK(!HyperLU_ReFactorize(h,ax,1));
+        CHECK(plan->rank_count==7 && plan->rank_used==3);
+        for (int i=0; i<n; ++i)
+        {
+            direct[i]=0;
+            for (int j=0; j<n; ++j) direct[i]+=ax[j*n+i]*expected[j];
+        }
+        CHECK(!HyperLU_Solve(h,direct,NULL));
+        check_vector(direct,expected,n);
+    }
+    /* A nonmatching rectangle must keep the actual deltas. */
+    ax[0]+=g; ax[n]-=g; ax[1]-=g; ax[n+1]+=2*g;
+    CHECK(!HyperLU_ReFactorize(h,ax,1));
+    CHECK(plan->rank_used==2);
+    ax[0]-=g; ax[n]+=g; ax[1]+=g; ax[n+1]-=2*g;
+    CHECK(!HyperLU_ReFactorize(h,ax,1));
+    for (int j=0; j<17; ++j) ax[j]+=g;
+    CHECK(!HyperLU_ReFactorize(h,ax,1) && !plan->rank_used);
+    for (int j=0; j<17; ++j) ax[j]-=g;
+    CHECK(!HyperLU_ReFactorize(h,ax,1) && !plan->rank_used);
     for (int i=0; i<n; ++i) expected[i]=1;
     ax[1]=3;
     CHECK(!HyperLU_ReFactorize(h,ax,1));
