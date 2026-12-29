@@ -1,0 +1,13 @@
+matrix,variant,nodes,cb_bytes,padded_upper
+bcsstk18,exact,7220,43162320,0
+G2_circuit,exact,116668,418848120,0
+wathen100,exact,10393,57044832,0
+nasasrb,exact,9093,1081685792,0
+wang4,exact,17830,369742592,0
+torso2,exact,58622,160547776,0
+bcsstk18,relaxed,7007,30604624,3090
+G2_circuit,relaxed,115863,376353720,13570
+wathen100,relaxed,10393,57044832,0
+nasasrb,relaxed,5734,592505792,142045
+wang4,relaxed,16820,260620448,6406
+torso2,relaxed,58622,160547776,0

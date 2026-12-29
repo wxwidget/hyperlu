@@ -1,0 +1,65 @@
+diff --git a/hyperlu_mf_real.c b/hyperlu_mf_real.c
+index a8b5a12..5e97766 100644
+--- a/hyperlu_mf_real.c
++++ b/hyperlu_mf_real.c
+@@ -790,4 +790,5 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
+         {
+             _uint_t s1 = s0 + 1;
++            _uint_t padding = 0;
+             while (s1 < n)
+             {
+@@ -797,5 +798,22 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
+                          memcmp(ctx->lu_u_ai + us0 + 1, ctx->lu_u_ai + us1,
+                                 (size_t)ul1 * sizeof(_uint_t)) == 0;
+-                if (ok) s1++; else break;
++                /* Relax a chain only when its next pivot covers every
++                 * remaining column. Extra dense slots are structural zeros.
++                 * Bound the cumulative width increase, not just each edge. */
++                if (!ok && ul0 >= 32 && s1 - s0 < 32 && ul1 >= ul0 &&
++                    ul1 - ul0 + 1 + padding <= ul0 / 8 &&
++                    ctx->lu_u_ai[us0 + 1] == s1)
++                {
++                    _uint_t a = us0 + 2, b = us1 + 1;
++                    while (a < ue0 && b < ue1)
++                    {
++                        if (ctx->lu_u_ai[a] == ctx->lu_u_ai[b]) ++a;
++                        ++b;
++                    }
++                    ok = a == ue0;
++                    if (ok) padding += ul1 - ul0 + 1;
++                }
++                if (!ok) break;
++                ++s1;
+             }
+             {
+@@ -2725,5 +2743,5 @@ void hyperlu_mf_sync_to_flat_lu(HyperLUContext *ctx)
+     /* For each supernode s, D[r, c] holds U (c>=r) and L (c<r); U[r, q] holds U[s0+r, cols[q]];
+      * L[i, c] holds L[cols[i], s0+c].
+-     * Scatter directly using ascending order (exact match with sorted flat CSR!). */
++     * Match sorted CSR indices so padded slots never enter exported factors. */
+     {
+         _uint_t n = ctx->n;
+@@ -2743,9 +2761,12 @@ void hyperlu_mf_sync_to_flat_lu(HyperLUContext *ctx)
+                 const double *dr = sn->D + (size_t)r * bld;
+                 for (c = 0; c < r; ++c)
+-                    ctx->lu_l_ax[l_cur[row]++] = dr[c];
++                    if (l_cur[row] < ctx->lu_l_ap[row+1] && ctx->lu_l_ai[l_cur[row]] == s0+c)
++                        ctx->lu_l_ax[l_cur[row]++] = dr[c];
+                 for (c = r; c < bs; ++c)
+-                    ctx->lu_u_ax[us + (c - r)] = dr[c];
++                    if (us < ctx->lu_u_ap[row+1] && ctx->lu_u_ai[us] == s0+c)
++                        ctx->lu_u_ax[us++] = dr[c];
+                 for (q = 0; q < m; ++q)
+-                    ctx->lu_u_ax[us + (bs - r) + q] = sn->U[(size_t)r * uld + q];
++                    if (us < ctx->lu_u_ap[row+1] && ctx->lu_u_ai[us] == sn->cols[q])
++                        ctx->lu_u_ax[us++] = sn->U[(size_t)r * uld + q];
+             }
+             for (q = 0; q < m; ++q)
+@@ -2754,5 +2775,6 @@ void hyperlu_mf_sync_to_flat_lu(HyperLUContext *ctx)
+                 const double *lr = sn->L + (size_t)q * bld;
+                 for (c = 0; c < bs; ++c)
+-                    ctx->lu_l_ax[l_cur[row]++] = lr[c];
++                    if (l_cur[row] < ctx->lu_l_ap[row+1] && ctx->lu_l_ai[l_cur[row]] == s0+c)
++                        ctx->lu_l_ax[l_cur[row]++] = lr[c];
+             }
+         }
