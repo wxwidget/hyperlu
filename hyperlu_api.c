@@ -557,6 +557,7 @@ int HyperLU_Factorize(IHyperLU inst, const _double_t ax[], int threads)
     if (ctx->n == 0) { ctx->factorized = 1; return HYPERLU_OK; }
 
     if (ctx->cfg[0] != 0.0) t0 = hyperlu_now_sec();
+    ctx->mf_snapshot_valid = 0;
     apply_input_ax(ctx, ax, &csr_ax);
 
     use_t = hyperlu_decide_threads(ctx, threads, 0);
@@ -715,6 +716,13 @@ int HyperLU_ReFactorize(IHyperLU inst, const _double_t ax[], int threads)
     apply_input_ax(ctx, ax, &csr_ax);
 
     use_t = hyperlu_decide_threads(ctx, threads, 1);
+
+    /* Other numeric paths can replace diagonal or contribution data,
+     * even if the call ultimately fails. Never reuse across transitions. */
+    if (use_t > 1 || ctx->schur || !ctx->mf_valid || ctx->is_complex ||
+        ctx->mf_is_ext || ctx->has_static_scale || ctx->cfg[12] != 0.0 ||
+        ctx->cfg[18] > 0.0)
+        ctx->mf_snapshot_valid = 0;
 
     if (ctx->schur)
     {

@@ -82,8 +82,108 @@ static void check_panel_factor(_uint_t bs, _uint_t m)
     free(front);
 }
 
+/* Two independent one-column subtrees feed a shared spine pivot.
+ * A successful retry after a late singular pivot must rebuild the leaves
+ * even when the input matches the last successful snapshot. */
+static void check_local_replay(void)
+{
+    double diag[3], d[3], u[2], l[2], cb[2], stack[1], front[8];
+    double ax[] = {2, 1, 1, 4, 1, 1, 10};
+    _uint_t children[] = {0,1}, roots[] = {0,1}, spine = 2, rel = 0;
+    _uint_t perm[] = {0,1,2};
+    HyperluMFScat scatter[] = {{0,0,0},{1,0,1},{2,1,0},
+                               {3,0,0},{4,0,1},{5,1,0},{6,0,0}};
+    HyperluMFSN nodes[3] = {0};
+    for (int i=0; i<2; ++i)
+        nodes[i] = (HyperluMFSN){.s0=i, .bs=1, .bs_ld=1, .m=1, .m_ld=1,
+            .D=d+i, .U=u+i, .L=l+i, .rel=&rel, .scats=scatter+3*i, .nscat=3,
+            .subtree_id=i, .parent=2, .spine_cb=cb+i};
+    nodes[2] = (HyperluMFSN){.s0=2, .bs=1, .bs_ld=1, .D=d+2, .nchild=2,
+        .parent=HYPERLU_EMPTY, .is_spine=1, .scats=scatter+6, .nscat=1};
+    HyperluMFPlan p = {.nsn=3, .sns=nodes, .children=children, .subtrees=roots,
+        .n_subtrees=2, .n_spine=1, .spine_order=&spine};
+    p.cb_stacks[0]=stack;
+    p.front_bufs[0]=front;
+    HyperLUContext ctx = {.mf_plan=&p, .row_perm=perm, .diag_inv=diag, .nnz=7};
+    ctx.cfg[24]=1;
+    mf_plan_local_updates(&p,ctx.nnz);
+    CHECK(p.previous && p.task && p.changed);
+    roots[0]=1; roots[1]=0; /* simulate the subsequent LPT sort */
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    ctx.mf_dirty=1;
+    CHECK(ctx.mf_snapshot_valid && d[2]==9.25);
+    ax[0]=4;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(p.changed[0] && !p.changed[1] && p.changed[2] && d[2]==9.5);
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(!p.changed[0] && !p.changed[1] && !p.changed[2]);
+    ax[0]=2;
+    ax[6]=0.75;
+    CHECK(hyperlu_mf_factor_serial(&ctx,ax)==HYPERLU_ERR_NUM_SINGULAR);
+    CHECK(!ctx.mf_snapshot_valid && ctx.stat[18]==2);
+    ax[0]=4;
+    ax[6]=10;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(d[0]==4 && d[2]==9.5 && ctx.mf_snapshot_valid);
+    ctx.cfg[24]=0;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,ax));
+    CHECK(!ctx.mf_snapshot_valid);
+    free(p.previous);
+    free(p.task);
+    free(p.changed);
+}
+
+/* CSC conversion reuses an internal buffer. After parallel work that buffer
+ * can contain newer values than the last successful serial snapshot. */
+static void check_snapshot_transition(void)
+{
+    enum { n = 512 };
+    _uint_t ap[n+1], *ai = malloc(n*n*sizeof(*ai));
+    double *ax = malloc(n*n*sizeof(*ax)), rhs[n], expected[n];
+    CHECK(ai && ax);
+    for (int j=0; j<n; ++j)
+    {
+        ap[j]=j*n;
+        for (int i=0; i<n; ++i)
+        {
+            ai[j*n+i]=i;
+            ax[j*n+i]=(i==j) ? 1024 : 1;
+        }
+        rhs[j]=1024+n-1;
+        expected[j]=1;
+    }
+    ap[n]=n*n;
+    IHyperLU h = NULL;
+    double *cfg;
+    CHECK(!HyperLU_Initialize(&h,&cfg,NULL,NULL));
+    CHECK(!HyperLU_CreateThreads(h,2));
+    cfg[3]=ORDERING_AMD;
+    cfg[13]=0;
+    cfg[24]=1;
+    CHECK(!HyperLU_Analyze(h,n,ax,ai,ap,MATRIX_COLUMN_REAL,NULL,NULL,NULL,NULL));
+    CHECK(!HyperLU_Factorize(h,ax,1));
+    HyperLUContext *ctx = h;
+    CHECK(ctx->mf_snapshot_valid);
+    ax[1]=3;
+    CHECK(!HyperLU_ReFactorize(h,ax,1));
+    CHECK(ctx->mf_snapshot_valid);
+    ax[1]=7;
+    CHECK(!HyperLU_ReFactorize(h,ax,2));
+    CHECK(!ctx->mf_snapshot_valid);
+    ax[1]=3;
+    CHECK(!HyperLU_ReFactorize(h,ax,1));
+    rhs[1]+=2;
+    CHECK(!HyperLU_Solve(h,rhs,NULL));
+    check_vector(rhs,expected,n);
+    HyperLU_Free(h);
+    free(ax);
+    free(ai);
+}
+
 int main(void)
 {
+    check_local_replay();
+    check_snapshot_transition();
     const _uint_t widths[] = {1,7,8,9,16,23,24,25,31,47,53,191,192,193,217};
     for (size_t i=0; i<sizeof(widths)/sizeof(*widths); ++i)
     {

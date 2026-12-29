@@ -73,6 +73,8 @@ cfg[20]: garbage collection every cfg[20] iterations. [default] 0 (no garbage co
 cfg[21]: whether to enable faster solving for very sparse b. [default] 0
 cfg[22]: metric for selecting best ordering method. [default] >=0: use flops | <0: use nnz
 cfg[23]: whether to use new static pivoting method. [default] 1
+cfg[24]: >0 before Analyze enables exact local updates for serial real multifrontal LU.
+         Supply the full value array as usual. Unsupported plans use full replay. [default] 0
 */
 
 /*-------------------------------------------------------------------------------------------------*/

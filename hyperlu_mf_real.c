@@ -71,6 +71,11 @@ typedef struct HyperluMFPlan
     _uint_t *cols_pool;
     _uint_t *rel_pool;
     HyperluMFScat *scat_pool;
+    /* Optional serial reuse. task[q] maps a CSR slot to a retained front
+     * or a whole subtree, never to transient worker-stack storage. */
+    double *previous;
+    _uint_t *task;
+    unsigned char *changed;
     double  *lu_pool;     /* single 32-byte aligned buffer holding all D, U, L */
     size_t   lu_pool_sz;
     double  *spine_pool;  /* single 32-byte aligned buffer holding spine CBs */
@@ -695,6 +700,9 @@ void hyperlu_mf_free(HyperLUContext *ctx)
     free(p->children);
     free(p->cols_pool);
     free(p->rel_pool);
+    free(p->previous);
+    free(p->task);
+    free(p->changed);
     free(p->scat_pool);
     free(p->lu_pool);
     free(p->spine_pool);
@@ -778,6 +786,58 @@ static void mf_sort_subtrees(const HyperluMFSN *sns, _uint_t *ids, _uint_t *scra
     }
     while (left < mid) ids[out++] = scratch[left++];
     while (right < count) ids[out++] = scratch[right++];
+}
+
+/* Build before the LPT sort: subtree_id indexes the original root list.
+ * If memory is tight or a slot has multiple owners, keep full replay. */
+static void mf_plan_local_updates(HyperluMFPlan *p, size_t nnz)
+{
+    if (!nnz || nnz > SIZE_MAX / sizeof(double)) return;
+    double *previous = malloc(nnz * sizeof(*previous));
+    _uint_t *task = malloc(nnz * sizeof(*task));
+    unsigned char *changed = malloc(p->nsn);
+    if (!previous || !task || !changed) goto fallback;
+    for (size_t i = 0; i < nnz; ++i) task[i] = HYPERLU_EMPTY;
+    for (_uint_t s = 0; s < p->nsn; ++s)
+    {
+        const HyperluMFSN *sn = p->sns + s;
+        _uint_t root = sn->is_spine ? s : p->subtrees[sn->subtree_id];
+        for (_uint_t j = 0; j < sn->nscat; ++j)
+        {
+            size_t q = sn->scats[j].ax_pos;
+            if (q >= nnz || task[q] != HYPERLU_EMPTY) goto fallback;
+            task[q] = root;
+        }
+    }
+    p->previous = previous;
+    p->task = task;
+    p->changed = changed;
+    return;
+fallback:
+    free(previous);
+    free(task);
+    free(changed);
+}
+
+/* Exact bitwise comparison also detects signed-zero changes. An early
+ * exit can only request a complete replay, never accept partial work.
+ * Mark the ancestor closure because a front reads all child outputs. */
+static int mf_mark_updates(HyperluMFPlan *p, const double *ax, size_t nnz)
+{
+    memset(p->changed, 0, p->nsn);
+    size_t changes = 0;
+    for (size_t i = 0; i < nnz; ++i)
+    {
+        if (!memcmp(ax+i, p->previous+i, sizeof(double))) continue;
+        _uint_t s = p->task[i];
+        if (s == HYPERLU_EMPTY || ++changes > 1024) return 0;
+        while (s != HYPERLU_EMPTY && !p->changed[s])
+        {
+            p->changed[s] = 1;
+            s = p->sns[s].parent;
+        }
+    }
+    return 1;
 }
 
 static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
@@ -1058,6 +1118,7 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
             if (sn->is_spine || (sn->parent != HYPERLU_EMPTY && p->sns[sn->parent].is_spine))
                 sp_tot += (((size_t)sn->m * sn->m_ld + 3U) & ~3ULL);
         }
+        if (ctx->cfg[24] > 0) mf_plan_local_updates(p, ctx->nnz);
         mf_sort_subtrees(p->sns, p->subtrees, ch_cnt, p->n_subtrees);
 
         /* Stream D, U, and L from separate regions. Only the temporary
@@ -1113,6 +1174,7 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
     if (!p->solve_y) goto FAIL;
 
     ctx->mf_plan = p;
+    ctx->mf_snapshot_valid = 0;
     ctx->mf_valid = 1;
 
     free(ch_cnt); free(pos_map); free(sc_cnt);
@@ -1519,6 +1581,11 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
     int check_stab = ctx->par_check_piv_stab;
     if (!p) return HYPERLU_ERR_NOT_ANALYZED;
 
+    int track = p->previous && ctx->cfg[24] > 0;
+    int local = track && ctx->mf_snapshot_valid && ctx->mf_dirty && !check_stab &&
+                mf_mark_updates(p, ax, ctx->nnz);
+    /* Until all pivots pass, some factors may already have changed. */
+    ctx->mf_snapshot_valid = 0;
     rc = mf_ensure_worker_bufs(p, 0, p->max_sub_cb, p->max_front_d);
     if (rc != HYPERLU_OK) return rc;
 
@@ -1530,6 +1597,7 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
     for (i = 0; i < p->n_subtrees; ++i)
     {
         _uint_t s = p->subtrees[i];
+        if (local && !p->changed[s]) continue;
         rc = mf_run_subtree(ctx, p, s, 0, ax, check_stab, &p->par_sing_row);
         if (rc != HYPERLU_OK) { ctx->stat[18] = (double)p->par_sing_row; return rc; }
     }
@@ -1541,12 +1609,18 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
         HyperluMFSN *sn = &p->sns[s];
         double *M = NULL;
         _uint_t ld = 0, last_b0 = 0;
+        if (local && !p->changed[s]) continue;
         rc = mf_spine_assemble_and_panel(ctx, p, s, ax, check_stab, &M, &ld, &last_b0);
         if (rc != HYPERLU_OK) { ctx->stat[18] = (double)p->par_sing_row; return rc; }
         if (sn->m > 0)
             mf_finish_cb(M, ld, sn, last_b0, sn->spine_cb, 0, sn->m);
     }
 
+    if (track)
+    {
+        memcpy(p->previous, ax, ctx->nnz * sizeof(double));
+        ctx->mf_snapshot_valid = 1;
+    }
     ctx->det_valid = 0;
     ctx->stat[15] += 1.0;
     return HYPERLU_OK;

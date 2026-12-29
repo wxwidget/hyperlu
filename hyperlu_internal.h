@@ -366,6 +366,7 @@ typedef struct HyperLUContext
     void            *mf_plan;
     int              mf_valid;
     int              mf_dirty;
+    int              mf_snapshot_valid;
     int              mf_is_complex;
     int              mf_is_ext;
     int              static_piv_failed;
