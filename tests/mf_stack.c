@@ -40,6 +40,48 @@ static void check_final_panel(_uint_t m, _uint_t k)
     free(front);
 }
 
+/* Manufacture a full front as [L11; L21] [U11 U12] + diag(0,S).
+ * Unit pivots and small integers make each elimination exactly representable.
+ * Check D, L, U and S independently, including panels with a partial tail. */
+static void check_panel_factor(_uint_t bs, _uint_t m)
+{
+    const _uint_t width = bs + m, ld = (width + 3U) & ~3U;
+    size_t count = (size_t)width * ld;
+    double *front = calloc(count, sizeof(double));
+    double *factor = calloc(count, sizeof(double));
+    double *storage = calloc(count, sizeof(double));
+    double *inverse = calloc(bs, sizeof(double));
+    CHECK(front && factor && storage && inverse);
+    HyperLUContext ctx = {.diag_inv=inverse};
+    HyperluMFSN sn = {.bs=bs, .bs_ld=bs, .m=m, .m_ld=m, .D=storage,
+        .L=storage+bs*bs, .U=storage+bs*width};
+    double *out = storage+bs*width+bs*m;
+    for (_uint_t i=0; i<width; ++i)
+        for (_uint_t j=0; j<width; ++j)
+            factor[i*ld+j] = i==j ? 1.0 : (double)((i*17+j*13+i*j)%5)-2.0;
+    for (_uint_t i=0; i<width; ++i)
+        for (_uint_t j=0; j<width; ++j)
+        {
+            if (i>=bs && j>=bs) front[i*ld+j] = factor[i*ld+j];
+            for (_uint_t k=0; k<bs && k<=i && k<=j; ++k)
+                front[i*ld+j] += factor[i*ld+k] * factor[k*ld+j];
+        }
+    _uint_t singular = 0;
+    CHECK(mf_panel_and_copy(&ctx, NULL, &sn, front, ld, NULL, 1, &singular)==HYPERLU_OK);
+    mf_finish_cb(front, ld, &sn, mf_cb_begin(bs,m), out, 0, m);
+    for (_uint_t i=0; i<width; ++i)
+    {
+        const double *left = i<bs ? sn.D+i*bs : sn.L+(i-bs)*bs;
+        const double *right = i<bs ? sn.U+i*m : out+(i-bs)*m;
+        check_vector(left, factor+i*ld, bs);
+        check_vector(right, factor+i*ld+bs, m);
+    }
+    free(inverse);
+    free(storage);
+    free(factor);
+    free(front);
+}
+
 int main(void)
 {
     const _uint_t widths[] = {1,7,8,9,16,23,24,25,31,47,53,191,192,193,217};
@@ -49,6 +91,11 @@ int main(void)
         check_final_panel(widths[i], 7);
         check_final_panel(widths[i], 32);
     }
+    check_panel_factor(33, 127);
+    check_panel_factor(64, 128);
+    check_panel_factor(95, 131);
+    check_panel_factor(97, 193);
+    check_panel_factor(161, 255);
     /* 65 children used to trigger a malloc at every numeric replay.
      * Each contributes -1/d to the root pivot. The root has a successor
      * on the spine and must publish its result outside the worker stack. */

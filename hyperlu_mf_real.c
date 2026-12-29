@@ -1166,6 +1166,102 @@ static int mf_ensure_worker_bufs(HyperluMFPlan *p, int tid, size_t need_cb, size
     return HYPERLU_OK;
 }
 
+enum { MF_SERIAL_PANEL = 32 };
+
+/* The trailing m-by-m block is never read by a later pivot in this
+ * front. Defer the last three panels there, but keep D, L and U current.
+ * Bound the reduction depth to keep the microkernel working set small. */
+static inline _uint_t mf_cb_begin(_uint_t bs, _uint_t m)
+{
+    const _uint_t span = 2U * MF_SERIAL_PANEL;
+    _uint_t last = bs ? (bs - 1U) / MF_SERIAL_PANEL * MF_SERIAL_PANEL : 0;
+    if (m < 128) return last;
+    return last > span ? last - span : 0;
+}
+
+#if defined(HYPERLU_MF_CAN_AVX512)
+__attribute__((target("avx512f,fma")))
+static void mf_trsm_u12_avx512(
+    double * __restrict M,
+    _uint_t ld,
+    _uint_t b0,
+    _uint_t b1,
+    _uint_t c0,
+    _uint_t c1)
+{
+    _uint_t b, r;
+    for (b = b0; b < b1; ++b)
+    {
+        const double * __restrict u_b = M + (size_t)b * ld;
+        for (r = b + 1; r < b1; ++r)
+        {
+            double lval = M[(size_t)r * ld + b];
+            double * __restrict u_r = M + (size_t)r * ld;
+            _uint_t c = c0;
+            __m512d lv;
+            if (lval == 0.0) continue;
+            lv = _mm512_set1_pd(lval);
+            for (; c + 15 < c1; c += 16)
+            {
+                __m512d v0 = _mm512_loadu_pd(u_r + c);
+                __m512d v1 = _mm512_loadu_pd(u_r + c + 8);
+                v0 = _mm512_fnmadd_pd(lv, _mm512_loadu_pd(u_b + c), v0);
+                v1 = _mm512_fnmadd_pd(lv, _mm512_loadu_pd(u_b + c + 8), v1);
+                _mm512_storeu_pd(u_r + c, v0);
+                _mm512_storeu_pd(u_r + c + 8, v1);
+            }
+            for (; c + 7 < c1; c += 8)
+            {
+                __m512d v0 = _mm512_loadu_pd(u_r + c);
+                v0 = _mm512_fnmadd_pd(lv, _mm512_loadu_pd(u_b + c), v0);
+                _mm512_storeu_pd(u_r + c, v0);
+            }
+            if (c < c1)
+            {
+                _uint_t rem = c1 - c;
+                __mmask8 mk = (__mmask8)((1U << rem) - 1U);
+                __m512d v0 = _mm512_maskz_loadu_pd(mk, u_r + c);
+                v0 = _mm512_fnmadd_pd(lv, _mm512_maskz_loadu_pd(mk, u_b + c), v0);
+                _mm512_mask_storeu_pd(u_r + c, mk, v0);
+            }
+        }
+    }
+}
+
+/* L11 U12 = A12. Each column stripe is independent. Keep one row
+ * of a stripe in registers through its entire forward substitution,
+ * retaining pivot order and skipping structural zeros. */
+__attribute__((target("avx512f,fma")))
+static void mf_solve_upper_stripes(double *M, _uint_t ld, _uint_t b0, _uint_t b1, _uint_t end)
+{
+    _uint_t j = b1;
+    for (; end - j >= 32; j += 32)
+    {
+        for (_uint_t r = b0 + 1; r < b1; ++r)
+        {
+            double *row = M + (size_t)r * ld;
+            __m512d a = _mm512_loadu_pd(row+j), b = _mm512_loadu_pd(row+j+8);
+            __m512d c = _mm512_loadu_pd(row+j+16), d = _mm512_loadu_pd(row+j+24);
+            for (_uint_t k = b0; k < r; ++k)
+            {
+                if (row[k] == 0.0) continue;
+                const double *u = M + (size_t)k * ld + j;
+                __m512d l = _mm512_set1_pd(row[k]);
+                a = _mm512_fnmadd_pd(l, _mm512_loadu_pd(u), a);
+                b = _mm512_fnmadd_pd(l, _mm512_loadu_pd(u+8), b);
+                c = _mm512_fnmadd_pd(l, _mm512_loadu_pd(u+16), c);
+                d = _mm512_fnmadd_pd(l, _mm512_loadu_pd(u+24), d);
+            }
+            _mm512_storeu_pd(row+j, a);
+            _mm512_storeu_pd(row+j+8, b);
+            _mm512_storeu_pd(row+j+16, c);
+            _mm512_storeu_pd(row+j+24, d);
+        }
+    }
+    if (j < end) mf_trsm_u12_avx512(M, ld, b0, b1, j, end);
+}
+#endif
+
 static int mf_panel_and_copy(
     HyperLUContext *ctx,
     HyperluMFPlan *p,
@@ -1178,7 +1274,7 @@ static int mf_panel_and_copy(
 {
     _uint_t bs = sn->bs, m = sn->m, F = bs + m, i, b0, b;
     double *diag_inv = ctx->diag_inv;
-    const _uint_t PB = 32U;
+    const _uint_t PB = MF_SERIAL_PANEL;
 
     /* Blocked panel LU on [D | U; L] (CB is updated separately after panel) */
     for (b0 = 0; b0 < bs; b0 += PB)
@@ -1235,6 +1331,11 @@ static int mf_panel_and_copy(
         }
         if (b1 < F)
         {
+#if defined(HYPERLU_MF_CAN_AVX512)
+            if (F - b1 >= 128 && b1 - b0 >= 8 && mf_use_avx512f())
+                mf_solve_upper_stripes(M, ld, b0, b1, F);
+            else
+#endif
             for (b = b0; b < b1; ++b)
             {
                 const double *u_b = M + (size_t)b * ld;
@@ -1275,14 +1376,18 @@ static int mf_panel_and_copy(
                     for (; c < F; ++c) u_r[c] -= lval * u_b[c];
                 }
             }
-            /* Only update trailing rows/cols inside [b1..bs) if more panels remain;
-             * for CB [bs..F) x [bs..F), defer full DGEMM so spine nodes can parallelize it! */
             if (b1 < bs)
             {
-                mf_dgemm_sub(M + (size_t)b1 * ld + b1, ld,
-                             M + (size_t)b1 * ld + b0, ld,
-                             M + (size_t)b0 * ld + b1, ld,
-                             0, F - b1, 0, F - b1, b1 - b0);
+                double *C = M + (size_t)b1 * ld + b1;
+                const double *A = M + (size_t)b1 * ld + b0;
+                const double *B = M + (size_t)b0 * ld + b1;
+                _uint_t width = F - b1;
+                /* Upper rectangle and lower-left rectangle are disjoint.
+                 * The omitted lower-right square is consumed by mf_finish_cb. */
+                _uint_t rows = b0 < mf_cb_begin(bs, m) ? width : bs - b1;
+                mf_dgemm_sub(C, ld, A, ld, B, ld, 0, rows, 0, width, b1 - b0);
+                if (rows < width)
+                    mf_dgemm_sub(C, ld, A, ld, B, ld, rows, width, 0, rows, b1 - b0);
             }
         }
     }
@@ -1353,8 +1458,7 @@ static int mf_run_subtree(
     /* 5. Update last-panel CB [bs..F) x [bs..F) & push CB to stack */
     if (m > 0)
     {
-        _uint_t PB = 32U;
-        _uint_t last_b0 = (bs > 0) ? (((bs - 1U) / PB) * PB) : 0;
+        _uint_t last_b0 = mf_cb_begin(bs, m);
         double *out = sn->spine_cb ? sn->spine_cb : cb_stack + sn->cb_offset;
         mf_finish_cb(M, ld, sn, last_b0, out, 0, m);
     }
@@ -1376,7 +1480,6 @@ static int mf_spine_assemble_and_panel(
     _uint_t bs = sn->bs, m = sn->m, F = bs + m, ld = (F + 3U) & ~3U;
     double *M = p->front_bufs[0];
     _uint_t ci, i;
-    const _uint_t PB = 32U;
     int rc;
 
     memset(M, 0, (size_t)F * ld * sizeof(double));
@@ -1395,7 +1498,7 @@ static int mf_spine_assemble_and_panel(
     if (rc != HYPERLU_OK) return rc;
     *out_M = M;
     *out_ld = ld;
-    *out_last_b0 = (bs > 0) ? (((bs - 1U) / PB) * PB) : 0;
+    *out_last_b0 = mf_cb_begin(bs, m);
     return HYPERLU_OK;
 }
 
@@ -1453,54 +1556,6 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
  * Detects contiguous runs in rel[j] so dense supernodal overlaps run at full AVX2 speed.
  * Safe to parallelize over r because rel[r] is strictly injective (distinct destination rows!). */
 #if defined(HYPERLU_MF_CAN_AVX512)
-__attribute__((target("avx512f,fma")))
-static void mf_trsm_u12_avx512(
-    double * __restrict M,
-    _uint_t ld,
-    _uint_t b0,
-    _uint_t b1,
-    _uint_t c0,
-    _uint_t c1)
-{
-    _uint_t b, r;
-    for (b = b0; b < b1; ++b)
-    {
-        const double * __restrict u_b = M + (size_t)b * ld;
-        for (r = b + 1; r < b1; ++r)
-        {
-            double lval = M[(size_t)r * ld + b];
-            double * __restrict u_r = M + (size_t)r * ld;
-            _uint_t c = c0;
-            __m512d lv;
-            if (lval == 0.0) continue;
-            lv = _mm512_set1_pd(lval);
-            for (; c + 15 < c1; c += 16)
-            {
-                __m512d v0 = _mm512_loadu_pd(u_r + c);
-                __m512d v1 = _mm512_loadu_pd(u_r + c + 8);
-                v0 = _mm512_fnmadd_pd(lv, _mm512_loadu_pd(u_b + c), v0);
-                v1 = _mm512_fnmadd_pd(lv, _mm512_loadu_pd(u_b + c + 8), v1);
-                _mm512_storeu_pd(u_r + c, v0);
-                _mm512_storeu_pd(u_r + c + 8, v1);
-            }
-            for (; c + 7 < c1; c += 8)
-            {
-                __m512d v0 = _mm512_loadu_pd(u_r + c);
-                v0 = _mm512_fnmadd_pd(lv, _mm512_loadu_pd(u_b + c), v0);
-                _mm512_storeu_pd(u_r + c, v0);
-            }
-            if (c < c1)
-            {
-                _uint_t rem = c1 - c;
-                __mmask8 mk = (__mmask8)((1U << rem) - 1U);
-                __m512d v0 = _mm512_maskz_loadu_pd(mk, u_r + c);
-                v0 = _mm512_fnmadd_pd(lv, _mm512_maskz_loadu_pd(mk, u_b + c), v0);
-                _mm512_mask_storeu_pd(u_r + c, mk, v0);
-            }
-        }
-    }
-}
-
 __attribute__((target("avx512f")))
 static void mf_extend_add_rows_avx512(
     double * __restrict M,
@@ -1706,7 +1761,7 @@ static void mf_factor_small_spine(HyperLUContext *ctx, HyperluMFPlan *p, Hyperlu
     }
     else if (m > 0)
     {
-        _uint_t last_b0 = (bs > 0) ? (((bs - 1U) / 32U) * 32U) : 0;
+        _uint_t last_b0 = mf_cb_begin(bs, m);
         mf_finish_cb(M, ld, sn, last_b0, sn->spine_cb, 0, m);
     }
 }

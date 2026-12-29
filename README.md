@@ -11,6 +11,8 @@
 
 [Strict refactorization study](docs/experiments/C10-006/README.md) · Fused AVX-512 writes improved isolated refactorization by 1.024× on six real multifrontal cases. The study also reports a 21-case comparison with CKTSO.
 
+[Panel updates](docs/experiments/C10-007/README.md) · Deferring trailing updates and solving in column strips improved isolated refactorization by 1.029× over the preceding kernel on six real matrices.
+
 [Follow-up experiments](docs/experiments/C10-002/README.md) · Two ordering candidates improved end-to-end time by a factor of 1.1495 on 21 development cases over three paired trials. Defaults remain unchanged.
 
 ## Get your first solution
