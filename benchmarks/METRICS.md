@@ -133,4 +133,8 @@ make -C benchmarks workflow-solve BENCH_ARGS='--lists data/dev.list data/heldout
 
 `--reference-driver /path/to/old-worker` 用同一协议交替执行另一份 HyperLU 二进制，比较表中 reference 为分子，hyperlu 为分母。config.json 记录两个驱动的 SHA256。可同时指定 CKTSO。
 
-`--update-mode correct` 是单独的只求解实验。候选用最近最多三个解预测下一步，以旧 LU 预条件，最多修正五次。内部验算、预测、修正和回退均计时。第一次修正失败时对当前数值完整 Factorize，此后各步走直接 ReFactorize。reference 和 CKTSO 始终按 refactor 对照。stderr.log 中 CORRECTION 的两列为更新步号和修正次数，−1 表示本步完整回退，−2 表示后续直接重分解。两种模式均在计时外对每个最终解复验相对残差。此模式不保证新因子可用，不能替代重分解成绩或证明矩阵非奇异。见[实验记录](../docs/experiments/H1-007/README.md)。
+`--update-mode correct` 是单独的只求解实验。候选用最近最多三个解预测下一步，以旧 LU 预条件，最多修正五次。内部验算、预测、修正和回退均计时。第一次修正失败时对当前数值完整 Factorize，此后各步走直接 ReFactorize。reference 和 CKTSO 默认按 refactor 对照。stderr.log 中 CORRECTION 的两列为更新步号和修正次数，−1 表示本步完整回退，−2 表示后续直接重分解。两种模式均在计时外对每个最终解复验相对残差。此模式不保证新因子可用，不能替代重分解成绩或证明矩阵非奇异。见[实验记录](../docs/experiments/H1-007/README.md)。
+
+### 同一驱动比较两种更新算法
+
+传入 `--update-mode correct --reference-driver PATH` 时，默认 reference 按直接 LU 运行。如需对比两个都支持预测修正的 HyperLU 版本，增加 `--compare-corrections`。此开关只影响 reference，CKTSO 仍走 refactor。详见[系统报告和脚本](../docs/experiments/C10-001/README.md)。全量主测用同一个二进制作为 driver 和 reference-driver，未加该开关，分别得到预测修正和直接 LU。两项独立实验加开关，直接比较预测修正版本。

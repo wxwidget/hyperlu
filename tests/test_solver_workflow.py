@@ -12,6 +12,25 @@ from solver_workflow import run_worker, summarize
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_correction_comparison_is_explicit(self):
+        script = Path(__file__).resolve().parents[1] / "benchmarks/solver_workflow.py"
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            driver = root / "worker"
+            driver.write_text('#!/bin/sh\ntest "$7" = correct || exit 2\necho STEP,0,1,0,ok,0\n')
+            driver.chmod(0o700)
+            manifest = root / "dev.list"
+            manifest.write_text("toy circuit easy 0 dev.list\n")
+            cmd = [sys.executable, script, "--driver", driver, "--reference-driver", driver,
+                   "--lists", manifest, "--out", root, "--updates", "0", "--threads", "1"]
+            bad = subprocess.run([*cmd, "--compare-corrections"], capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            for flags, expected in (([], "0"), (["--compare-corrections"], "1")):
+                subprocess.run([*cmd, "--update-mode", "correct", *flags], check=True,
+                               capture_output=True)
+                with (root / "comparisons.csv").open() as stream:
+                    self.assertEqual(next(csv.DictReader(stream))["pairs"], expected)
+
     def test_reference_uses_hyperlu_protocol(self):
         script = Path(__file__).resolve().parents[1] / "benchmarks/solver_workflow.py"
         with TemporaryDirectory() as temporary:

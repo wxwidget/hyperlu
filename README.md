@@ -6,6 +6,8 @@
 
 **2.15× the speed of CKTSO for the first solve plus ten coefficient updates.** In a single same-host run across dev, heldout, and blind, HyperLU was faster in 45 of 49 valid pairs. Both solvers requested four numerical threads under a two-CPU quota. The full report includes the two excluded cases and links to the raw timings. [End-to-end results](#end-to-end-performance)
 
+[New single-thread study](docs/experiments/C10-001/README.md) · On 48 complete pairs with CKTSO, experimental direct LU reached **2.158×** and solution-only prediction and correction reached **3.495×**. The three workflows completed 50/51, 51/51 and 48/51 cases for direct LU, prediction and CKTSO, respectively. The study uses one run per matrix with ten smooth coefficient updates and a fixed RHS. [Per-case results](docs/experiments/C10-001/results.md)
+
 ## Get your first solution
 
 Install a C and C++ compiler and GNU Make (on Debian/Ubuntu, install build-essential). The default build requires x86-64 with AVX2 and FMA.

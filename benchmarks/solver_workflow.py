@@ -129,13 +129,14 @@ def write_csv(path, rows, fields=None):
         writer.writerows(rows)
 
 
-def report(out, coverage, comparisons, update_mode):
+def report(out, coverage, comparisons, update_mode, compare_corrections=False):
     lines = ["# Solver workflow", "", "## Success coverage", "",
              "| Split | Workload | Solver | Threads | Solved | Success rate |",
              "| --- | --- | --- | ---: | ---: | ---: |"]
     if update_mode == "correct":
         lines[1:1] = ["", "**Solution only.** HyperLU uses prediction, correction and fallback. "
-                      "Reference drivers rebuild numerical factors at each update."]
+                      + ("Both HyperLU drivers use correction. CKTSO, if present, uses refactorization."
+                         if compare_corrections else "Reference drivers rebuild numerical factors at each update.")]
     for row in coverage:
         lines.append("| {split} | {mode} | {solver} | {threads} | {solved}/{cases} | {success_rate:.1%} |".format(**row))
     lines += ["", "## Paired speedups", "",
@@ -153,6 +154,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--driver", type=Path, required=True)
     parser.add_argument("--reference-driver", type=Path, help="Paired baseline HyperLU worker")
+    parser.add_argument("--compare-corrections", action="store_true",
+                        help="Also run the reference HyperLU in solution-only mode")
     parser.add_argument("--lists", nargs="+", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--cktso-lib", type=Path)
@@ -170,6 +173,8 @@ def main():
             or not all(0 < v < float("inf") for v in (args.perturb, args.residual, args.timeout))
             or not isfinite(7 * args.perturb * args.updates)):
         parser.error("invalid thread count, trials, updates, perturbation, residual, or timeout")
+    if args.compare_corrections and (not args.reference_driver or args.update_mode != "correct"):
+        parser.error("--compare-corrections needs --reference-driver and --update-mode correct")
     args.driver = args.driver.resolve(strict=True)
     args.out.mkdir(parents=True, exist_ok=True)
     solvers = {"hyperlu": (None, [])}
@@ -211,7 +216,8 @@ def main():
                     cwd, extra = solvers[solver]
                     backend = "hyperlu" if solver == "reference" else solver
                     mode = args.update_mode
-                    if mode == "correct" and solver != "hyperlu":
+                    if mode == "correct" and (solver == "cktso" or
+                                              (solver == "reference" and not args.compare_corrections)):
                         mode = "refactor"  # solution-only comparison against the direct baseline
                     command = [drivers.get(solver, args.driver), backend, manifest,
                                str(thread), str(args.updates),
@@ -233,7 +239,7 @@ def main():
     write_csv(args.out / "comparisons.csv", comparisons,
               ("split", "mode", "kind", "baseline", "baseline_threads", "solver", "threads",
                "pairs", "cases", "speedup"))
-    report(args.out, coverage, comparisons, args.update_mode)
+    report(args.out, coverage, comparisons, args.update_mode, args.compare_corrections)
 
 
 if __name__ == "__main__":
