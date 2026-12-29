@@ -1,0 +1,31 @@
+{
+  "driver": "short",
+  "reference_driver": "short",
+  "compare_corrections": false,
+  "lists": [
+    "dev.list"
+  ],
+  "out": "reuse",
+  "cktso_lib": "libcktso.so",
+  "cktso_cwd": null,
+  "threads": [
+    1
+  ],
+  "trials": 1,
+  "updates": 10,
+  "update_mode": "correct",
+  "perturb": 1e-06,
+  "residual": 1e-08,
+  "timeout": 90,
+  "driver_sha256": {
+    "hyperlu": "0276ed526857906be4fcf5f00530137be7a999228ae222579b26987244e02a1a",
+    "reference": "0276ed526857906be4fcf5f00530137be7a999228ae222579b26987244e02a1a"
+  },
+  "solvers": [
+    "hyperlu",
+    "reference",
+    "cktso"
+  ],
+  "cpu_quota": "200000 100000",
+  "logical_cpus": 3
+}
