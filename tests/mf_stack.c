@@ -133,6 +133,35 @@ static void check_local_replay(void)
     free(p.changed);
 }
 
+/* Exercise both ends of a comparison block, the partial tail, and the
+ * exact sparse/dense boundary. Signed zero must dirty its owner. */
+static void check_snapshot_blocks(void)
+{
+    enum { n = 1027 };
+    double values[n] = {0}, previous[n] = {0};
+    _uint_t owner[n] = {0};
+    unsigned char dirty[2];
+    HyperluMFSN nodes[2] = {{.parent=1}, {.parent=HYPERLU_EMPTY}};
+    HyperluMFPlan p = {.nsn=2, .sns=nodes, .previous=previous,
+                       .task=owner, .changed=dirty};
+    values[63] = -0.0;
+    CHECK(mf_mark_updates(&p,values,n) && dirty[0] && dirty[1]);
+    CHECK(!memcmp(values,previous,sizeof(values)));
+    values[64] = 1;
+    values[n-1] = 2;
+    CHECK(mf_mark_updates(&p,values,n) && dirty[0] && dirty[1]);
+    CHECK(!memcmp(values,previous,sizeof(values)));
+    CHECK(mf_mark_updates(&p,values,n) && !dirty[0] && !dirty[1]);
+    for (int i=0; i<1024; ++i) values[i]=3;
+    CHECK(mf_mark_updates(&p,values,n) && !memcmp(values,previous,sizeof(values)));
+    for (int i=0; i<1025; ++i) values[i]=4;
+    CHECK(!mf_mark_updates(&p,values,n));
+    memcpy(previous,values,sizeof(values)); /* full replay commits all values */
+    owner[n-1]=HYPERLU_EMPTY;
+    values[n-1]=5;
+    CHECK(!mf_mark_updates(&p,values,n));
+}
+
 /* CSC conversion reuses an internal buffer. After parallel work that buffer
  * can contain newer values than the last successful serial snapshot. */
 static void check_snapshot_transition(void)
@@ -167,6 +196,20 @@ static void check_snapshot_transition(void)
     ax[1]=3;
     CHECK(!HyperLU_ReFactorize(h,ax,1));
     CHECK(ctx->mf_snapshot_valid);
+    /* Force early exit after the first 1024 changed positions. Then undo
+     * just the final position, which a partial snapshot would miss. */
+    for (int i=0; i<1024; ++i) ax[i]+=1;
+    ax[n*n-1]+=1;
+    CHECK(!HyperLU_ReFactorize(h,ax,1));
+    ax[n*n-1]-=1;
+    CHECK(!HyperLU_ReFactorize(h,ax,1));
+    double check[n];
+    for (int i=0; i<n; ++i) check[i]=rhs[i]+2;
+    check[1]+=2;
+    CHECK(!HyperLU_Solve(h,check,NULL));
+    check_vector(check,expected,n);
+    for (int i=0; i<1024; ++i) ax[i]-=1;
+    CHECK(!HyperLU_ReFactorize(h,ax,1));
     ax[1]=7;
     CHECK(!HyperLU_ReFactorize(h,ax,2));
     CHECK(!ctx->mf_snapshot_valid);
@@ -246,6 +289,7 @@ int main(void)
 {
     check_local_replay();
     check_internal_checkpoint();
+    check_snapshot_blocks();
     check_snapshot_transition();
     const _uint_t widths[] = {1,7,8,9,16,23,24,25,31,47,53,191,192,193,217};
     for (size_t i=0; i<sizeof(widths)/sizeof(*widths); ++i)

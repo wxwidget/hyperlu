@@ -927,15 +927,24 @@ static int mf_mark_updates(HyperluMFPlan *p, const double *ax, size_t nnz)
 {
     memset(p->changed, 0, p->nsn);
     size_t changes = 0;
-    for (size_t i = 0; i < nnz; ++i)
+    /* Skip equal blocks using the platform memcmp implementation.
+     * Patch the private snapshot in place. On a rejected scan the caller
+     * performs a full replay. A failed replay leaves the snapshot invalid. */
+    for (size_t base = 0; base < nnz; base += 64)
     {
-        if (!memcmp(ax+i, p->previous+i, sizeof(double))) continue;
-        _uint_t s = p->task[i];
-        if (s == HYPERLU_EMPTY || ++changes > 1024) return 0;
-        while (s != HYPERLU_EMPTY && !p->changed[s])
+        size_t count = nnz - base < 64 ? nnz - base : 64;
+        if (!memcmp(ax + base, p->previous + base, count * sizeof(double))) continue;
+        for (size_t i = base; i < base + count; ++i)
         {
-            p->changed[s] = 1;
-            s = p->sns[s].parent;
+            if (!memcmp(ax+i, p->previous+i, sizeof(double))) continue;
+            _uint_t s = p->task[i];
+            if (s == HYPERLU_EMPTY || ++changes > 1024) return 0;
+            memcpy(p->previous+i, ax+i, sizeof(double));
+            while (s != HYPERLU_EMPTY && !p->changed[s])
+            {
+                p->changed[s] = 1;
+                s = p->sns[s].parent;
+            }
         }
     }
     return 1;
@@ -1685,11 +1694,11 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
     if (!p) return HYPERLU_ERR_NOT_ANALYZED;
 
     int track = p->previous && ctx->cfg[24] > 0;
-    int local = track && ctx->mf_snapshot_valid && ctx->mf_dirty && !check_stab &&
-                mf_mark_updates(p, ax, ctx->nnz);
-    p->partial_replay = local && p->checkpoint_pool;
-    /* Until all pivots pass, some factors may already have changed. */
+    int eligible = track && ctx->mf_snapshot_valid && ctx->mf_dirty && !check_stab;
+    /* Both the snapshot and factors are provisional until every pivot passes. */
     ctx->mf_snapshot_valid = 0;
+    int local = eligible && mf_mark_updates(p, ax, ctx->nnz);
+    p->partial_replay = local && p->checkpoint_pool;
     rc = mf_ensure_worker_bufs(p, 0, p->max_sub_cb, p->max_front_d);
     if (rc != HYPERLU_OK) return rc;
 
@@ -1722,7 +1731,7 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
 
     if (track)
     {
-        memcpy(p->previous, ax, ctx->nnz * sizeof(double));
+        if (!local) memcpy(p->previous, ax, ctx->nnz * sizeof(double));
         ctx->mf_snapshot_valid = 1;
     }
     ctx->det_valid = 0;

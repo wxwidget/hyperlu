@@ -10,6 +10,8 @@
 
 **32 scattered edits per step.** Set `cfg[24] = 1; cfg[25] = 64;` before Analyze to try [budgeted subtree caching](docs/experiments/C10-009/README.md). In a single-thread run on six dev matrices, first solve plus 24 updates was **1.157×** as fast as coarse incremental LU and **2.708×** as fast as CKTSO (6/6 solved by each). The first solve was slower than coarse LU in all six cases. Allow up to 64 MiB extra per plan and leave this off for bulk changes.
 
+[Single-entry update study](docs/experiments/C10-010/README.md) · On six dev cases, one thread and a 64 MiB cache budget, the first solve plus 16 updates ran **4.893×** as fast as CKTSO in one trial (6/6 solved by both). Writing only changed snapshot entries improved paired refactor time by 1.099× against the previous version. End-to-end gains over that version varied across runs.
+
 [New single-thread study](docs/experiments/C10-001/README.md) · On 48 complete pairs with CKTSO, experimental direct LU reached **2.158×** and solution-only prediction and correction reached **3.495×**. The three workflows completed 50/51, 51/51 and 48/51 cases for direct LU, prediction and CKTSO, respectively. The study uses one run per matrix with ten smooth coefficient updates and a fixed RHS. [Per-case results](docs/experiments/C10-001/results.md)
 [Cold solve and changing values](docs/experiments/C10-003/README.md) · One thread, 21 development cases, strict LU and solution-only reuse.
 
