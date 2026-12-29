@@ -50,7 +50,7 @@ typedef struct HyperluMFSN
     double *D;          /* bs * bs_ld row-major (L unit-lower + U upper) */
     double *U;          /* bs * m row-major */
     double *L;          /* m  * bs_ld row-major */
-    double *spine_cb;   /* spine nodes and subtree roots (cb_ld = m_ld) */
+    double *spine_cb;   /* persistent outputs, including optional internal cuts */
     int     is_spine;
     int     subtree_id; /* >= 0 if inside a coarse leaf subtree */
     double  self_flops;
@@ -71,11 +71,14 @@ typedef struct HyperluMFPlan
     _uint_t *cols_pool;
     _uint_t *rel_pool;
     HyperluMFScat *scat_pool;
-    /* Optional serial reuse. task[q] maps a CSR slot to a retained front
-     * or a whole subtree, never to transient worker-stack storage. */
+    /* Optional serial reuse. task[q] maps a CSR slot to its owning front
+     * with checkpoints, otherwise to its coarse task. */
     double *previous;
     _uint_t *task;
     unsigned char *changed;
+    double *checkpoint_pool;
+    size_t checkpoint_bytes;
+    int partial_replay;
     double  *lu_pool;     /* single 32-byte aligned buffer holding all D, U, L */
     size_t   lu_pool_sz;
     double  *spine_pool;  /* single 32-byte aligned buffer holding spine CBs */
@@ -700,6 +703,7 @@ void hyperlu_mf_free(HyperLUContext *ctx)
     free(p->children);
     free(p->cols_pool);
     free(p->rel_pool);
+    free(p->checkpoint_pool);
     free(p->previous);
     free(p->task);
     free(p->changed);
@@ -786,6 +790,103 @@ static void mf_sort_subtrees(const HyperluMFSN *sns, _uint_t *ids, _uint_t *scra
     }
     while (left < mid) ids[out++] = scratch[left++];
     while (right < count) ids[out++] = scratch[right++];
+}
+
+typedef struct MFCheckpoint
+{
+    _uint_t id;
+    double score;
+} MFCheckpoint;
+
+static int mf_compare_checkpoint(const void *lhs, const void *rhs)
+{
+    const MFCheckpoint *a = lhs, *b = rhs;
+    if (a->score != b->score) return a->score > b->score ? -1 : 1;
+    return (a->id > b->id) - (a->id < b->id);
+}
+
+/* With 32 independent uniform slot edits, estimate the probability that
+ * no input in this subtree changes. This is only a placement heuristic.
+ * Replay always checks actual input bits, never this probability. */
+static double mf_clean_probability(size_t mass, size_t nnz)
+{
+    double x = 1.0 - (double)mass / (double)nnz;
+    for (int i = 0; i < 5; ++i) x *= x;
+    return x;
+}
+
+static void mf_plan_checkpoints(HyperluMFPlan *p, size_t nnz, double mib)
+{
+    if (!p->task || !(mib > 0.0) || mib > (double)(SIZE_MAX >> 20)) return;
+    const size_t limit = (size_t)(mib * 1048576.0) / sizeof(double);
+    /* The exact postorder permits a single bottom-up pass. */
+    size_t *mass = calloc(p->nsn, sizeof(*mass));
+    double *work = calloc(p->nsn, sizeof(*work));
+    MFCheckpoint *cuts = calloc(p->nsn, sizeof(*cuts));
+    if (!mass || !work || !cuts)
+    {
+        free(mass);
+        free(work);
+        free(cuts);
+        return;
+    }
+    for (_uint_t s = 0; s < p->nsn; ++s)
+    {
+        const HyperluMFSN *sn = p->sns + s;
+        mass[s] += sn->nscat;
+        work[s] += sn->self_flops;
+        if (sn->parent != HYPERLU_EMPTY)
+        {
+            mass[sn->parent] += mass[s];
+            work[sn->parent] += work[s];
+        }
+    }
+    /* An edge pays when the parent changes but this child stays clean.
+     * Rank saved subtree work per stored double. Ignore tiny branches. */
+    size_t ncuts = 0;
+    for (_uint_t s = 0; s < p->nsn; ++s)
+    {
+        const HyperluMFSN *sn = p->sns + s;
+        if (sn->is_spine || sn->parent == HYPERLU_EMPTY || p->sns[sn->parent].is_spine ||
+            mass[s] < 32 || mass[s] < nnz / 2048 || !sn->m) continue;
+        double benefit = mf_clean_probability(mass[s], nnz) -
+                         mf_clean_probability(mass[sn->parent], nnz);
+        double score = benefit * work[s] / ((double)sn->m * sn->m_ld);
+        if (score > 0) cuts[ncuts++] = (MFCheckpoint){s, score};
+    }
+    free(mass);
+    free(work);
+    qsort(cuts, ncuts, sizeof(*cuts), mf_compare_checkpoint);
+    size_t used = 0;
+    memset(p->changed, 0, p->nsn);
+    for (size_t i = 0; i < ncuts; ++i)
+    {
+        _uint_t s = cuts[i].id;
+        size_t area = (size_t)p->sns[s].m * p->sns[s].m_ld;
+        if (area <= limit - used)
+        {
+            p->changed[s] = 1;
+            used += area;
+        }
+    }
+    free(cuts);
+    if (!used) return;
+    p->checkpoint_pool = malloc(used * sizeof(double));
+    if (!p->checkpoint_pool) return;
+    p->checkpoint_bytes = used * sizeof(double);
+    size_t offset = 0;
+    for (_uint_t s = 0; s < p->nsn; ++s)
+    {
+        HyperluMFSN *sn = p->sns + s;
+        if (p->changed[s])
+        {
+            sn->spine_cb = p->checkpoint_pool + offset;
+            offset += (size_t)sn->m * sn->m_ld;
+        }
+        /* Mark from the actual input owner, including internal task cuts. */
+        for (_uint_t j = 0; j < sn->nscat; ++j)
+            p->task[sn->scats[j].ax_pos] = s;
+    }
 }
 
 /* Build before the LPT sort: subtree_id indexes the original root list.
@@ -1173,6 +1274,7 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
     p->solve_y = (double *)malloc((size_t)n * sizeof(double));
     if (!p->solve_y) goto FAIL;
 
+    mf_plan_checkpoints(p, ctx->nnz, ctx->cfg[25]);
     ctx->mf_plan = p;
     ctx->mf_snapshot_valid = 0;
     ctx->mf_valid = 1;
@@ -1472,7 +1574,7 @@ static inline void mf_extend_add_rows(
     double * __restrict M, _uint_t ld, const double * __restrict cb, _uint_t cld,
     const _uint_t * __restrict rel, _uint_t cm, _uint_t r0, _uint_t r1);
 
-/* Replay planned offsets. Only subtree roots publish to the shared pool. */
+/* Retained children survive stack reuse. All others must be replayed. */
 static int mf_run_subtree(
     HyperLUContext *ctx,
     HyperluMFPlan *p,
@@ -1493,6 +1595,7 @@ static int mf_run_subtree(
     for (ci = 0; ci < sn->nchild; ++ci)
     {
         _uint_t ch = p->children[sn->ch_off + ci];
+        if (p->partial_replay && p->sns[ch].spine_cb && !p->changed[ch]) continue;
         rc = mf_run_subtree(ctx, p, ch, tid, ax, check_stab, sing_row);
         if (rc != HYPERLU_OK) return rc;
     }
@@ -1509,7 +1612,7 @@ static int mf_run_subtree(
     for (ci = 0; ci < sn->nchild; ++ci)
     {
         const HyperluMFSN *ch = &p->sns[p->children[sn->ch_off + ci]];
-        const double *cb = cb_stack + ch->cb_offset;
+        const double *cb = ch->spine_cb ? ch->spine_cb : cb_stack + ch->cb_offset;
         mf_extend_add_rows(M, ld, cb, ch->m_ld, ch->rel, ch->m, 0, ch->m);
     }
 
@@ -1584,6 +1687,7 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
     int track = p->previous && ctx->cfg[24] > 0;
     int local = track && ctx->mf_snapshot_valid && ctx->mf_dirty && !check_stab &&
                 mf_mark_updates(p, ax, ctx->nnz);
+    p->partial_replay = local && p->checkpoint_pool;
     /* Until all pivots pass, some factors may already have changed. */
     ctx->mf_snapshot_valid = 0;
     rc = mf_ensure_worker_bufs(p, 0, p->max_sub_cb, p->max_front_d);
@@ -2147,6 +2251,7 @@ int hyperlu_mf_factor_parallel(HyperLUContext *ctx, const _double_t *ax, int thr
     HyperluMFPlan *p = (HyperluMFPlan *)ctx->mf_plan;
     if (!p) return HYPERLU_ERR_NOT_ANALYZED;
 
+    p->partial_replay = 0;
     p->par_ax = ax;
     p->par_next_sub = 0;
     p->par_barrier_cnt = 0;

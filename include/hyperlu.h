@@ -75,6 +75,8 @@ cfg[22]: metric for selecting best ordering method. [default] >=0: use flops | <
 cfg[23]: whether to use new static pivoting method. [default] 1
 cfg[24]: >0 before Analyze enables exact local updates for serial real multifrontal LU.
          Supply the full value array as usual. Unsupported plans use full replay. [default] 0
+cfg[25]: optional extra contribution cache budget in MiB, set before Analyze with cfg[24]>0.
+         Excludes snapshot and temporary planning storage. [default] 0
 */
 
 /*-------------------------------------------------------------------------------------------------*/

@@ -8,6 +8,8 @@
 
 **Changing just a few coefficients?** Set `cfg[24] = 1` before Analyze to try [incremental LU](docs/experiments/C10-008/README.md) on serial real multifrontal problems. With one changed entry per step on six development matrices, the first solve plus 20 updates ran **2.161×** as fast as full HyperLU and **4.537×** as fast as CKTSO. With 32 scattered changes per step, the six-step speedup over full HyperLU was only 1.015×. This mode is off by default.
 
+**32 scattered edits per step.** Set `cfg[24] = 1; cfg[25] = 64;` before Analyze to try [budgeted subtree caching](docs/experiments/C10-009/README.md). In a single-thread run on six dev matrices, first solve plus 24 updates was **1.157×** as fast as coarse incremental LU and **2.708×** as fast as CKTSO (6/6 solved by each). The first solve was slower than coarse LU in all six cases. Allow up to 64 MiB extra per plan and leave this off for bulk changes.
+
 [New single-thread study](docs/experiments/C10-001/README.md) · On 48 complete pairs with CKTSO, experimental direct LU reached **2.158×** and solution-only prediction and correction reached **3.495×**. The three workflows completed 50/51, 51/51 and 48/51 cases for direct LU, prediction and CKTSO, respectively. The study uses one run per matrix with ten smooth coefficient updates and a fixed RHS. [Per-case results](docs/experiments/C10-001/results.md)
 [Cold solve and changing values](docs/experiments/C10-003/README.md) · One thread, 21 development cases, strict LU and solution-only reuse.
 

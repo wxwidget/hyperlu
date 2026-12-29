@@ -180,9 +180,72 @@ static void check_snapshot_transition(void)
     free(ai);
 }
 
+/* Two dense 6-by-6 leaves share one separator. A one-double budget must
+ * retain only the higher-scoring child, even though it is visited last. */
+static void check_internal_checkpoint(void)
+{
+    enum { entries = 38, nnz = entries*2 + 1 };
+    double values[nnz] = {0}, inverse[13], d[73], l[12], u[12];
+    double stack[2], front[56];
+    _uint_t children[] = {0,1}, root = 2, rel = 0, perm[13];
+    HyperluMFScat scat[nnz];
+    HyperluMFSN nodes[3] = {0};
+    for (int i=0; i<13; ++i) perm[i]=i;
+    for (int i=0; i<2; ++i)
+    {
+        int base = i*entries;
+        for (int j=0; j<36; ++j)
+        {
+            scat[base+j]=(HyperluMFScat){base+j,j/6,j%6};
+            if (j%7==0) values[base+j]=2;
+        }
+        scat[base+36]=(HyperluMFScat){base+36,0,6};
+        scat[base+37]=(HyperluMFScat){base+37,6,0};
+        values[base+36]=values[base+37]=1;
+        nodes[i]=(HyperluMFSN){.s0=6*i,.bs=6,.bs_ld=6,.m=1,.m_ld=1,
+            .D=d+36*i,.U=u+6*i,.L=l+6*i,.rel=&rel,.scats=scat+base,
+            .nscat=entries,.parent=2,.self_flops=100+i,.cb_offset=i};
+    }
+    values[nnz-1]=10;
+    scat[nnz-1]=(HyperluMFScat){nnz-1,0,0};
+    nodes[2]=(HyperluMFSN){.s0=12,.bs=1,.bs_ld=1,.D=d+72,.nchild=2,
+        .parent=HYPERLU_EMPTY,.scats=scat+nnz-1,.nscat=1};
+    HyperluMFPlan p={.nsn=3,.sns=nodes,.children=children,.subtrees=&root,.n_subtrees=1};
+    p.cb_stacks[0]=stack;
+    p.front_bufs[0]=front;
+    HyperLUContext ctx={.mf_plan=&p,.row_perm=perm,.diag_inv=inverse,.nnz=nnz};
+    ctx.cfg[24]=1;
+    mf_plan_local_updates(&p,nnz);
+    CHECK(p.task && p.task[0]==root);
+    mf_plan_checkpoints(&p,nnz,7.0/1048576);
+    CHECK(!p.checkpoint_pool && p.task[0]==root);
+    mf_plan_checkpoints(&p,nnz,8.0/1048576);
+    CHECK(p.checkpoint_bytes==8 && nodes[1].spine_cb && !nodes[0].spine_cb);
+    CHECK(!hyperlu_mf_factor_serial(&ctx,values));
+    ctx.mf_dirty=1;
+    CHECK(d[72]==9);
+    stack[1]=NAN;
+    values[0]=4;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,values));
+    CHECK(p.partial_replay && p.changed[0] && !p.changed[1] && p.changed[2]);
+    CHECK(d[72]==9.25 && isnan(stack[1]));
+    values[entries]=4;
+    values[nnz-1]=0.5;
+    CHECK(hyperlu_mf_factor_serial(&ctx,values)==HYPERLU_ERR_NUM_SINGULAR);
+    values[entries]=2;
+    values[nnz-1]=10;
+    CHECK(!hyperlu_mf_factor_serial(&ctx,values));
+    CHECK(!p.partial_replay && d[72]==9.25 && *nodes[1].spine_cb==-0.5);
+    free(p.checkpoint_pool);
+    free(p.previous);
+    free(p.task);
+    free(p.changed);
+}
+
 int main(void)
 {
     check_local_replay();
+    check_internal_checkpoint();
     check_snapshot_transition();
     const _uint_t widths[] = {1,7,8,9,16,23,24,25,31,47,53,191,192,193,217};
     for (size_t i=0; i<sizeof(widths)/sizeof(*widths); ++i)
