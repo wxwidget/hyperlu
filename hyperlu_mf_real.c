@@ -132,15 +132,18 @@ static int mf_use_avx512f(void)
     return v;
 }
 
+/* D = C - A B. C and D either coincide (interior panel) or are
+ * disjoint (final panel). Never restrict these two pointers against
+ * one another. Each tile reads C before storing its own output. */
 __attribute__((target("avx512f,fma")))
 static inline void mf_dgemm_6x24_zmm(
-    double * __restrict C, size_t ldc,
+    const double *C, size_t ldc, double *D, size_t ldd,
     const double * __restrict A, size_t lda,
     const double * __restrict B, size_t ldb,
     _uint_t klen)
 {
-    double *c0 = C, *c1 = c0 + ldc, *c2 = c1 + ldc;
-    double *c3 = c2 + ldc, *c4 = c3 + ldc, *c5 = c4 + ldc;
+    const double *c0 = C, *c1 = c0 + ldc, *c2 = c1 + ldc;
+    const double *c3 = c2 + ldc, *c4 = c3 + ldc, *c5 = c4 + ldc;
     __m512d t00 = _mm512_loadu_pd(c0), t01 = _mm512_loadu_pd(c0 + 8), t02 = _mm512_loadu_pd(c0 + 16);
     __m512d t10 = _mm512_loadu_pd(c1), t11 = _mm512_loadu_pd(c1 + 8), t12 = _mm512_loadu_pd(c1 + 16);
     __m512d t20 = _mm512_loadu_pd(c2), t21 = _mm512_loadu_pd(c2 + 8), t22 = _mm512_loadu_pd(c2 + 16);
@@ -164,22 +167,24 @@ static inline void mf_dgemm_6x24_zmm(
         av = _mm512_set1_pd(a4[k]); t40 = _mm512_fnmadd_pd(av, b0, t40); t41 = _mm512_fnmadd_pd(av, b1, t41); t42 = _mm512_fnmadd_pd(av, b2, t42);
         av = _mm512_set1_pd(a5[k]); t50 = _mm512_fnmadd_pd(av, b0, t50); t51 = _mm512_fnmadd_pd(av, b1, t51); t52 = _mm512_fnmadd_pd(av, b2, t52);
     }
-    _mm512_storeu_pd(c0, t00); _mm512_storeu_pd(c0 + 8, t01); _mm512_storeu_pd(c0 + 16, t02);
-    _mm512_storeu_pd(c1, t10); _mm512_storeu_pd(c1 + 8, t11); _mm512_storeu_pd(c1 + 16, t12);
-    _mm512_storeu_pd(c2, t20); _mm512_storeu_pd(c2 + 8, t21); _mm512_storeu_pd(c2 + 16, t22);
-    _mm512_storeu_pd(c3, t30); _mm512_storeu_pd(c3 + 8, t31); _mm512_storeu_pd(c3 + 16, t32);
-    _mm512_storeu_pd(c4, t40); _mm512_storeu_pd(c4 + 8, t41); _mm512_storeu_pd(c4 + 16, t42);
-    _mm512_storeu_pd(c5, t50); _mm512_storeu_pd(c5 + 8, t51); _mm512_storeu_pd(c5 + 16, t52);
+    double *d0 = D, *d1 = d0 + ldd, *d2 = d1 + ldd;
+    double *d3 = d2 + ldd, *d4 = d3 + ldd, *d5 = d4 + ldd;
+    _mm512_storeu_pd(d0, t00); _mm512_storeu_pd(d0 + 8, t01); _mm512_storeu_pd(d0 + 16, t02);
+    _mm512_storeu_pd(d1, t10); _mm512_storeu_pd(d1 + 8, t11); _mm512_storeu_pd(d1 + 16, t12);
+    _mm512_storeu_pd(d2, t20); _mm512_storeu_pd(d2 + 8, t21); _mm512_storeu_pd(d2 + 16, t22);
+    _mm512_storeu_pd(d3, t30); _mm512_storeu_pd(d3 + 8, t31); _mm512_storeu_pd(d3 + 16, t32);
+    _mm512_storeu_pd(d4, t40); _mm512_storeu_pd(d4 + 8, t41); _mm512_storeu_pd(d4 + 16, t42);
+    _mm512_storeu_pd(d5, t50); _mm512_storeu_pd(d5 + 8, t51); _mm512_storeu_pd(d5 + 16, t52);
 }
 
 __attribute__((target("avx512f,fma")))
 static inline void mf_dgemm_4x24_zmm(
-    double * __restrict C, size_t ldc,
+    const double *C, size_t ldc, double *D, size_t ldd,
     const double * __restrict A, size_t lda,
     const double * __restrict B, size_t ldb,
     _uint_t klen)
 {
-    double *c0 = C, *c1 = c0 + ldc, *c2 = c1 + ldc, *c3 = c2 + ldc;
+    const double *c0 = C, *c1 = c0 + ldc, *c2 = c1 + ldc, *c3 = c2 + ldc;
     __m512d t00 = _mm512_loadu_pd(c0), t01 = _mm512_loadu_pd(c0 + 8), t02 = _mm512_loadu_pd(c0 + 16);
     __m512d t10 = _mm512_loadu_pd(c1), t11 = _mm512_loadu_pd(c1 + 8), t12 = _mm512_loadu_pd(c1 + 16);
     __m512d t20 = _mm512_loadu_pd(c2), t21 = _mm512_loadu_pd(c2 + 8), t22 = _mm512_loadu_pd(c2 + 16);
@@ -196,15 +201,17 @@ static inline void mf_dgemm_4x24_zmm(
         av = _mm512_set1_pd(a2[k]); t20 = _mm512_fnmadd_pd(av, b0, t20); t21 = _mm512_fnmadd_pd(av, b1, t21); t22 = _mm512_fnmadd_pd(av, b2, t22);
         av = _mm512_set1_pd(a3[k]); t30 = _mm512_fnmadd_pd(av, b0, t30); t31 = _mm512_fnmadd_pd(av, b1, t31); t32 = _mm512_fnmadd_pd(av, b2, t32);
     }
-    _mm512_storeu_pd(c0, t00); _mm512_storeu_pd(c0 + 8, t01); _mm512_storeu_pd(c0 + 16, t02);
-    _mm512_storeu_pd(c1, t10); _mm512_storeu_pd(c1 + 8, t11); _mm512_storeu_pd(c1 + 16, t12);
-    _mm512_storeu_pd(c2, t20); _mm512_storeu_pd(c2 + 8, t21); _mm512_storeu_pd(c2 + 16, t22);
-    _mm512_storeu_pd(c3, t30); _mm512_storeu_pd(c3 + 8, t31); _mm512_storeu_pd(c3 + 16, t32);
+    double *d0 = D, *d1 = d0 + ldd, *d2 = d1 + ldd;
+    double *d3 = d2 + ldd;
+    _mm512_storeu_pd(d0, t00); _mm512_storeu_pd(d0 + 8, t01); _mm512_storeu_pd(d0 + 16, t02);
+    _mm512_storeu_pd(d1, t10); _mm512_storeu_pd(d1 + 8, t11); _mm512_storeu_pd(d1 + 16, t12);
+    _mm512_storeu_pd(d2, t20); _mm512_storeu_pd(d2 + 8, t21); _mm512_storeu_pd(d2 + 16, t22);
+    _mm512_storeu_pd(d3, t30); _mm512_storeu_pd(d3 + 8, t31); _mm512_storeu_pd(d3 + 16, t32);
 }
 
 __attribute__((target("avx512f,fma")))
 static void mf_dgemm_sub_avx512(
-    double * __restrict C, size_t ldc,
+    const double *C, size_t ldc, double *D, size_t ldd,
     const double * __restrict A, size_t lda,
     const double * __restrict B, size_t ldb,
     _uint_t i0, _uint_t i1, _uint_t j0, _uint_t j1, _uint_t klen)
@@ -215,9 +222,14 @@ static void mf_dgemm_sub_avx512(
         for (i = i0; i < i1; ++i)
         {
             double av = A[(size_t)i * lda];
-            if (av == 0.0) continue;
-            double *ci = C + (size_t)i * ldc;
+            const double *ci = C + (size_t)i * ldc;
+            double *di = D + (size_t)i * ldd;
             __m512d avv = _mm512_set1_pd(av);
+            if (av == 0.0)
+            {
+                if (di != ci) memcpy(di + j0, ci + j0, (size_t)(j1 - j0) * sizeof(double));
+                continue;
+            }
             j = j0;
             for (; j + 15 < j1; j += 16)
             {
@@ -225,16 +237,16 @@ static void mf_dgemm_sub_avx512(
                 __m512d t1 = _mm512_loadu_pd(ci + j + 8);
                 t0 = _mm512_fnmadd_pd(avv, _mm512_loadu_pd(B + j), t0);
                 t1 = _mm512_fnmadd_pd(avv, _mm512_loadu_pd(B + j + 8), t1);
-                _mm512_storeu_pd(ci + j, t0);
-                _mm512_storeu_pd(ci + j + 8, t1);
+                _mm512_storeu_pd(di + j, t0);
+                _mm512_storeu_pd(di + j + 8, t1);
             }
             for (; j + 7 < j1; j += 8)
             {
                 __m512d t0 = _mm512_loadu_pd(ci + j);
                 t0 = _mm512_fnmadd_pd(avv, _mm512_loadu_pd(B + j), t0);
-                _mm512_storeu_pd(ci + j, t0);
+                _mm512_storeu_pd(di + j, t0);
             }
-            for (; j < j1; ++j) ci[j] -= av * B[j];
+            for (; j < j1; ++j) di[j] = ci[j] - av * B[j];
         }
         return;
     }
@@ -252,11 +264,12 @@ static void mf_dgemm_sub_avx512(
             {
                 j = jj;
                 for (; j + 23 < je; j += 24)
-                    mf_dgemm_6x24_zmm(C + (size_t)i * ldc + j, ldc, A + (size_t)i * lda, lda, B + j, ldb, klen);
+                    mf_dgemm_6x24_zmm(C + (size_t)i * ldc + j, ldc, D + (size_t)i * ldd + j, ldd,
+                                      A + (size_t)i * lda, lda, B + j, ldb, klen);
                 for (; j + 7 < je; j += 8)
                 {
-                    double *c0 = C + (size_t)i * ldc + j, *c1 = c0 + ldc, *c2 = c1 + ldc;
-                    double *c3 = c2 + ldc, *c4 = c3 + ldc, *c5 = c4 + ldc;
+                    const double *c0 = C + (size_t)i * ldc + j, *c1 = c0 + ldc, *c2 = c1 + ldc;
+                    const double *c3 = c2 + ldc, *c4 = c3 + ldc, *c5 = c4 + ldc;
                     __m512d t0 = _mm512_loadu_pd(c0), t1 = _mm512_loadu_pd(c1), t2 = _mm512_loadu_pd(c2);
                     __m512d t3 = _mm512_loadu_pd(c3), t4 = _mm512_loadu_pd(c4), t5 = _mm512_loadu_pd(c5);
                     const double *a0 = A + (size_t)i * lda, *a1 = a0 + lda, *a2 = a1 + lda;
@@ -272,15 +285,17 @@ static void mf_dgemm_sub_avx512(
                         t4 = _mm512_fnmadd_pd(_mm512_set1_pd(a4[k]), b0, t4);
                         t5 = _mm512_fnmadd_pd(_mm512_set1_pd(a5[k]), b0, t5);
                     }
-                    _mm512_storeu_pd(c0, t0); _mm512_storeu_pd(c1, t1); _mm512_storeu_pd(c2, t2);
-                    _mm512_storeu_pd(c3, t3); _mm512_storeu_pd(c4, t4); _mm512_storeu_pd(c5, t5);
+                    double *d0 = D + (size_t)i * ldd + j, *d1 = d0 + ldd, *d2 = d1 + ldd;
+                    double *d3 = d2 + ldd, *d4 = d3 + ldd, *d5 = d4 + ldd;
+                    _mm512_storeu_pd(d0, t0); _mm512_storeu_pd(d1, t1); _mm512_storeu_pd(d2, t2);
+                    _mm512_storeu_pd(d3, t3); _mm512_storeu_pd(d4, t4); _mm512_storeu_pd(d5, t5);
                 }
                 if (j < je)
                 {
                     _uint_t rem = je - j;
                     __mmask8 mk = (__mmask8)((1U << rem) - 1U);
-                    double *c0 = C + (size_t)i * ldc + j, *c1 = c0 + ldc, *c2 = c1 + ldc;
-                    double *c3 = c2 + ldc, *c4 = c3 + ldc, *c5 = c4 + ldc;
+                    const double *c0 = C + (size_t)i * ldc + j, *c1 = c0 + ldc, *c2 = c1 + ldc;
+                    const double *c3 = c2 + ldc, *c4 = c3 + ldc, *c5 = c4 + ldc;
                     __m512d t0 = _mm512_maskz_loadu_pd(mk, c0), t1 = _mm512_maskz_loadu_pd(mk, c1);
                     __m512d t2 = _mm512_maskz_loadu_pd(mk, c2), t3 = _mm512_maskz_loadu_pd(mk, c3);
                     __m512d t4 = _mm512_maskz_loadu_pd(mk, c4), t5 = _mm512_maskz_loadu_pd(mk, c5);
@@ -297,19 +312,22 @@ static void mf_dgemm_sub_avx512(
                         t4 = _mm512_fnmadd_pd(_mm512_set1_pd(a4[k]), b0, t4);
                         t5 = _mm512_fnmadd_pd(_mm512_set1_pd(a5[k]), b0, t5);
                     }
-                    _mm512_mask_storeu_pd(c0, mk, t0); _mm512_mask_storeu_pd(c1, mk, t1);
-                    _mm512_mask_storeu_pd(c2, mk, t2); _mm512_mask_storeu_pd(c3, mk, t3);
-                    _mm512_mask_storeu_pd(c4, mk, t4); _mm512_mask_storeu_pd(c5, mk, t5);
+                    double *d0 = D + (size_t)i * ldd + j, *d1 = d0 + ldd, *d2 = d1 + ldd;
+                    double *d3 = d2 + ldd, *d4 = d3 + ldd, *d5 = d4 + ldd;
+                    _mm512_mask_storeu_pd(d0, mk, t0); _mm512_mask_storeu_pd(d1, mk, t1);
+                    _mm512_mask_storeu_pd(d2, mk, t2); _mm512_mask_storeu_pd(d3, mk, t3);
+                    _mm512_mask_storeu_pd(d4, mk, t4); _mm512_mask_storeu_pd(d5, mk, t5);
                 }
             }
             for (; i + 3 < i1; i += 4)
             {
                 j = jj;
                 for (; j + 23 < je; j += 24)
-                    mf_dgemm_4x24_zmm(C + (size_t)i * ldc + j, ldc, A + (size_t)i * lda, lda, B + j, ldb, klen);
+                    mf_dgemm_4x24_zmm(C + (size_t)i * ldc + j, ldc, D + (size_t)i * ldd + j, ldd,
+                                      A + (size_t)i * lda, lda, B + j, ldb, klen);
                 for (; j + 7 < je; j += 8)
                 {
-                    double *c0 = C + (size_t)i * ldc + j, *c1 = c0 + ldc, *c2 = c1 + ldc, *c3 = c2 + ldc;
+                    const double *c0 = C + (size_t)i * ldc + j, *c1 = c0 + ldc, *c2 = c1 + ldc, *c3 = c2 + ldc;
                     __m512d t0 = _mm512_loadu_pd(c0), t1 = _mm512_loadu_pd(c1);
                     __m512d t2 = _mm512_loadu_pd(c2), t3 = _mm512_loadu_pd(c3);
                     const double *a0 = A + (size_t)i * lda, *a1 = a0 + lda, *a2 = a1 + lda, *a3 = a2 + lda;
@@ -322,14 +340,16 @@ static void mf_dgemm_sub_avx512(
                         t2 = _mm512_fnmadd_pd(_mm512_set1_pd(a2[k]), b0, t2);
                         t3 = _mm512_fnmadd_pd(_mm512_set1_pd(a3[k]), b0, t3);
                     }
-                    _mm512_storeu_pd(c0, t0); _mm512_storeu_pd(c1, t1);
-                    _mm512_storeu_pd(c2, t2); _mm512_storeu_pd(c3, t3);
+                    double *d0 = D + (size_t)i * ldd + j, *d1 = d0 + ldd, *d2 = d1 + ldd;
+                    double *d3 = d2 + ldd;
+                    _mm512_storeu_pd(d0, t0); _mm512_storeu_pd(d1, t1);
+                    _mm512_storeu_pd(d2, t2); _mm512_storeu_pd(d3, t3);
                 }
                 if (j < je)
                 {
                     _uint_t rem = je - j;
                     __mmask8 mk = (__mmask8)((1U << rem) - 1U);
-                    double *c0 = C + (size_t)i * ldc + j, *c1 = c0 + ldc, *c2 = c1 + ldc, *c3 = c2 + ldc;
+                    const double *c0 = C + (size_t)i * ldc + j, *c1 = c0 + ldc, *c2 = c1 + ldc, *c3 = c2 + ldc;
                     __m512d t0 = _mm512_maskz_loadu_pd(mk, c0), t1 = _mm512_maskz_loadu_pd(mk, c1);
                     __m512d t2 = _mm512_maskz_loadu_pd(mk, c2), t3 = _mm512_maskz_loadu_pd(mk, c3);
                     const double *a0 = A + (size_t)i * lda, *a1 = a0 + lda, *a2 = a1 + lda, *a3 = a2 + lda;
@@ -342,13 +362,16 @@ static void mf_dgemm_sub_avx512(
                         t2 = _mm512_fnmadd_pd(_mm512_set1_pd(a2[k]), b0, t2);
                         t3 = _mm512_fnmadd_pd(_mm512_set1_pd(a3[k]), b0, t3);
                     }
-                    _mm512_mask_storeu_pd(c0, mk, t0); _mm512_mask_storeu_pd(c1, mk, t1);
-                    _mm512_mask_storeu_pd(c2, mk, t2); _mm512_mask_storeu_pd(c3, mk, t3);
+                    double *d0 = D + (size_t)i * ldd + j, *d1 = d0 + ldd, *d2 = d1 + ldd;
+                    double *d3 = d2 + ldd;
+                    _mm512_mask_storeu_pd(d0, mk, t0); _mm512_mask_storeu_pd(d1, mk, t1);
+                    _mm512_mask_storeu_pd(d2, mk, t2); _mm512_mask_storeu_pd(d3, mk, t3);
                 }
             }
             for (; i < i1; ++i)
             {
-                double *ci = C + (size_t)i * ldc;
+                const double *ci = C + (size_t)i * ldc;
+                double *di = D + (size_t)i * ldd;
                 const double *ai = A + (size_t)i * lda;
                 j = jj;
                 for (; j + 15 < je; j += 16)
@@ -362,7 +385,7 @@ static void mf_dgemm_sub_avx512(
                         t0 = _mm512_fnmadd_pd(av, _mm512_loadu_pd(bk), t0);
                         t1 = _mm512_fnmadd_pd(av, _mm512_loadu_pd(bk + 8), t1);
                     }
-                    _mm512_storeu_pd(ci + j, t0); _mm512_storeu_pd(ci + j + 8, t1);
+                    _mm512_storeu_pd(di + j, t0); _mm512_storeu_pd(di + j + 8, t1);
                 }
                 for (; j + 7 < je; j += 8)
                 {
@@ -370,7 +393,7 @@ static void mf_dgemm_sub_avx512(
                     _uint_t k;
                     for (k = 0; k < klen; ++k)
                         t0 = _mm512_fnmadd_pd(_mm512_set1_pd(ai[k]), _mm512_loadu_pd(B + (size_t)k * ldb + j), t0);
-                    _mm512_storeu_pd(ci + j, t0);
+                    _mm512_storeu_pd(di + j, t0);
                 }
                 if (j < je)
                 {
@@ -380,7 +403,7 @@ static void mf_dgemm_sub_avx512(
                     _uint_t k;
                     for (k = 0; k < klen; ++k)
                         t0 = _mm512_fnmadd_pd(_mm512_set1_pd(ai[k]), _mm512_maskz_loadu_pd(mk, B + (size_t)k * ldb + j), t0);
-                    _mm512_mask_storeu_pd(ci + j, mk, t0);
+                    _mm512_mask_storeu_pd(di + j, mk, t0);
                 }
             }
         }
@@ -433,7 +456,7 @@ static void mf_dgemm_sub(
 #if defined(HYPERLU_MF_CAN_AVX512)
     if (mf_use_avx512f() && (j1 - j0) >= 8U)
     {
-        mf_dgemm_sub_avx512(C, ldc, A, lda, B, ldb, i0, i1, j0, j1, klen);
+        mf_dgemm_sub_avx512(C, ldc, C, ldc, A, lda, B, ldb, i0, i1, j0, j1, klen);
         return;
     }
 #endif
@@ -628,6 +651,28 @@ static void mf_dgemm_sub(
         }
     }
 #endif
+}
+
+/* After the last panel, the trailing square is dead in the front.
+ * Send Schur updates directly to their parent-facing storage. Workers
+ * own disjoint half-open row ranges, including the final partial tile. */
+static inline void mf_finish_cb(double *M, _uint_t ld, const HyperluMFSN *sn,
+                                _uint_t b0, double *out, _uint_t first, _uint_t end)
+{
+    _uint_t bs = sn->bs, m = sn->m, k = bs - b0;
+    double *C = M + (size_t)bs * ld + bs;
+    const double *A = M + (size_t)bs * ld + b0;
+    const double *B = M + (size_t)b0 * ld + bs;
+#if defined(HYPERLU_MF_CAN_AVX512)
+    if (m >= 8 && mf_use_avx512f())
+    {
+        mf_dgemm_sub_avx512(C, ld, out, sn->m_ld, A, ld, B, ld, first, end, 0, m, k);
+        return;
+    }
+#endif
+    mf_dgemm_sub(C, ld, A, ld, B, ld, first, end, 0, m, k);
+    for (_uint_t r = first; r < end; ++r)
+        memcpy(out + (size_t)r * sn->m_ld, C + (size_t)r * ld, (size_t)m * sizeof(double));
 }
 
 /* ============================================================================
@@ -1310,15 +1355,8 @@ static int mf_run_subtree(
     {
         _uint_t PB = 32U;
         _uint_t last_b0 = (bs > 0) ? (((bs - 1U) / PB) * PB) : 0;
-        _uint_t klen = bs - last_b0;
-        double *cb_out;
-        mf_dgemm_sub(M + (size_t)bs * ld + bs, ld,
-                     M + (size_t)bs * ld + last_b0, ld,
-                     M + (size_t)last_b0 * ld + bs, ld,
-                     0, m, 0, m, klen);
-        cb_out = sn->spine_cb ? sn->spine_cb : cb_stack + sn->cb_offset;
-        for (i = 0; i < m; ++i)
-            memcpy(cb_out + (size_t)i * sn->m_ld, M + (size_t)(bs + i) * ld + bs, (size_t)m * sizeof(double));
+        double *out = sn->spine_cb ? sn->spine_cb : cb_stack + sn->cb_offset;
+        mf_finish_cb(M, ld, sn, last_b0, out, 0, m);
     }
     return HYPERLU_OK;
 }
@@ -1403,15 +1441,7 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
         rc = mf_spine_assemble_and_panel(ctx, p, s, ax, check_stab, &M, &ld, &last_b0);
         if (rc != HYPERLU_OK) { ctx->stat[18] = (double)p->par_sing_row; return rc; }
         if (sn->m > 0)
-        {
-            _uint_t r;
-            mf_dgemm_sub(M + (size_t)sn->bs * ld + sn->bs, ld,
-                         M + (size_t)sn->bs * ld + last_b0, ld,
-                         M + (size_t)last_b0 * ld + sn->bs, ld,
-                         0, sn->m, 0, sn->m, sn->bs - last_b0);
-            for (r = 0; r < sn->m; ++r)
-                memcpy(sn->spine_cb + (size_t)r * sn->m_ld, M + (size_t)(sn->bs + r) * ld + sn->bs, (size_t)sn->m * sizeof(double));
-        }
+            mf_finish_cb(M, ld, sn, last_b0, sn->spine_cb, 0, sn->m);
     }
 
     ctx->det_valid = 0;
@@ -1677,12 +1707,7 @@ static void mf_factor_small_spine(HyperLUContext *ctx, HyperluMFPlan *p, Hyperlu
     else if (m > 0)
     {
         _uint_t last_b0 = (bs > 0) ? (((bs - 1U) / 32U) * 32U) : 0;
-        mf_dgemm_sub(M + (size_t)bs * ld + bs, ld,
-                     M + (size_t)bs * ld + last_b0, ld,
-                     M + (size_t)last_b0 * ld + bs, ld,
-                     0, m, 0, m, bs - last_b0);
-        for (r = 0; r < m; ++r)
-            memcpy(sn->spine_cb + (size_t)r * sn->m_ld, M + (size_t)(bs + r) * ld + bs, (size_t)m * sizeof(double));
+        mf_finish_cb(M, ld, sn, last_b0, sn->spine_cb, 0, m);
     }
 }
 
@@ -1952,17 +1977,13 @@ void hyperlu_mf_worker_entry(HyperLUContext *ctx, int tid)
                     if (r1 > nrow) r1 = nrow;
                     if (r0 < r1)
                     {
-                        mf_dgemm_sub(M + (size_t)b1 * ld + b1, ld,
-                                     M + (size_t)b1 * ld + b0, ld,
-                                     M + (size_t)b0 * ld + b1, ld,
-                                     r0, r1, 0, ncol, b1 - b0);
-                        /* If last panel, immediately copy this thread's CB slice into spine_cb! */
-                        if (b1 == bs && m > 0)
-                        {
-                            _uint_t r;
-                            for (r = r0; r < r1; ++r)
-                                memcpy(sn->spine_cb + (size_t)r * sn->m_ld, M + (size_t)(bs + r) * ld + bs, (size_t)m * sizeof(double));
-                        }
+                        if (b1 == bs)
+                            mf_finish_cb(M, ld, sn, b0, sn->spine_cb, r0, r1);
+                        else
+                            mf_dgemm_sub(M + (size_t)b1 * ld + b1, ld,
+                                         M + (size_t)b1 * ld + b0, ld,
+                                         M + (size_t)b0 * ld + b1, ld,
+                                         r0, r1, 0, ncol, b1 - b0);
                     }
                 }
             }

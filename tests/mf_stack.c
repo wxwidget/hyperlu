@@ -2,8 +2,53 @@
 #include "hyperlu_mf_real.c"
 #include "test_common.h"
 
+/* Use exactly representable entries to check the separate destination,
+ * vector tails, rank-one zero rows, and disjoint worker ranges. The
+ * original front may be overwritten by the portable fallback. */
+static void check_final_panel(_uint_t m, _uint_t k)
+{
+    const _uint_t b0 = 32, bs = b0 + k, ld = ((bs + m + 3) & ~3U);
+    const _uint_t stride = (m + 3) & ~3U;
+    HyperluMFSN sn = {.bs=bs, .m=m, .m_ld=stride};
+    size_t len = (size_t)(bs + m) * ld;
+    double *front = malloc(len * sizeof(double));
+    double *out = malloc((size_t)m * stride * sizeof(double));
+    double *expected = malloc((size_t)m * stride * sizeof(double));
+    CHECK(front && out && expected);
+    for (size_t q=0; q<len; ++q) front[q] = (double)(q % 13) - 6;
+    for (_uint_t i=0; i<m; ++i)
+    {
+        if (i%3 == 0) front[(bs+i)*ld+b0] = 0;
+        for (_uint_t j=0; j<stride; ++j)
+        {
+            out[i*stride+j] = expected[i*stride+j] = -9999;
+            if (j >= m) continue;
+            double v = front[(bs+i)*ld+bs+j];
+            for (_uint_t t=b0; t<bs; ++t)
+                v -= front[(bs+i)*ld+t] * front[t*ld+bs+j];
+            expected[i*stride+j] = v;
+        }
+    }
+    /* Execute the last range first, verifying no earlier rows were touched. */
+    _uint_t split = m/3;
+    mf_finish_cb(front, ld, &sn, b0, out, split, m);
+    for (_uint_t q=0; q<split*stride; ++q) CHECK(out[q] == -9999);
+    mf_finish_cb(front, ld, &sn, b0, out, 0, split);
+    check_vector(out, expected, (size_t)m * stride);
+    free(expected);
+    free(out);
+    free(front);
+}
+
 int main(void)
 {
+    const _uint_t widths[] = {1,7,8,9,16,23,24,25,31,47,53,191,192,193,217};
+    for (size_t i=0; i<sizeof(widths)/sizeof(*widths); ++i)
+    {
+        check_final_panel(widths[i], 1);
+        check_final_panel(widths[i], 7);
+        check_final_panel(widths[i], 32);
+    }
     /* 65 children used to trigger a malloc at every numeric replay.
      * Each contributes -1/d to the root pivot. The root has a successor
      * on the spine and must publish its result outside the worker stack. */

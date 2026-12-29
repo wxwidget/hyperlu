@@ -95,6 +95,11 @@ clean:
 .PHONY: check check-int64 docs
 test: check
 
+# This white-box test includes the kernel source. Match the library ISA
+# so AVX-512 dispatch is exercised on capable hosts.
+$(BUILD)/test-mf_stack $(BUILD)/test-mf_stack-i64: private CFLAGS += $(OPT_FMA)
+$(BUILD)/test-mf_stack $(BUILD)/test-mf_stack-i64: hyperlu_mf_real.c
+
 $(BUILD)/test-correction: benchmarks/correction.h benchmarks/mm_loader.h
 $(BUILD)/test-correction: CFLAGS += -Wno-unused-function
 

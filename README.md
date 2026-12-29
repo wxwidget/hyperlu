@@ -9,6 +9,7 @@
 [New single-thread study](docs/experiments/C10-001/README.md) · On 48 complete pairs with CKTSO, experimental direct LU reached **2.158×** and solution-only prediction and correction reached **3.495×**. The three workflows completed 50/51, 51/51 and 48/51 cases for direct LU, prediction and CKTSO, respectively. The study uses one run per matrix with ten smooth coefficient updates and a fixed RHS. [Per-case results](docs/experiments/C10-001/results.md)
 [Cold solve and changing values](docs/experiments/C10-003/README.md) · One thread, 21 development cases, strict LU and solution-only reuse.
 
+[Strict refactorization study](docs/experiments/C10-006/README.md) · Fused AVX-512 writes improved isolated refactorization by 1.024× on six real multifrontal cases. The study also reports a 21-case comparison with CKTSO.
 
 [Follow-up experiments](docs/experiments/C10-002/README.md) · Two ordering candidates improved end-to-end time by a factor of 1.1495 on 21 development cases over three paired trials. Defaults remain unchanged.
 
