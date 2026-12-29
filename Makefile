@@ -98,13 +98,15 @@ test: check
 $(BUILD)/test-correction: benchmarks/correction.h benchmarks/mm_loader.h
 $(BUILD)/test-correction: CFLAGS += -Wno-unused-function
 
-check: $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction
+check: $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction $(BUILD)/test-mf_stack
+	$(BUILD)/test-mf_stack
 	$(BUILD)/test-correction
 	$(BUILD)/test-unit
 	$(BUILD)/test-regression
 	python3 -m unittest discover -s tests -p 'test_*.py'
 
-check-int64: $(BUILD)/test-unit-i64 $(BUILD)/test-regression-i64
+check-int64: $(BUILD)/test-unit-i64 $(BUILD)/test-regression-i64 $(BUILD)/test-mf_stack-i64
+	$(BUILD)/test-mf_stack-i64
 	$(BUILD)/test-unit-i64
 	$(BUILD)/test-regression-i64
 

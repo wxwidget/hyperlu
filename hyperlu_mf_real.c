@@ -50,11 +50,15 @@ typedef struct HyperluMFSN
     double *D;          /* bs * bs_ld row-major (L unit-lower + U upper) */
     double *U;          /* bs * m row-major */
     double *L;          /* m  * bs_ld row-major */
-    double *spine_cb;   /* allocated ONLY for spine nodes (cb_ld = m_ld) */
+    double *spine_cb;   /* spine nodes and subtree roots (cb_ld = m_ld) */
     int     is_spine;
     int     subtree_id; /* >= 0 if inside a coarse leaf subtree */
     double  self_flops;
-    double  sub_flops;
+    /* Scheduling finishes before the stack layout is compiled. */
+    union {
+        double sub_flops;
+        size_t cb_offset;  /* doubles from the worker stack base */
+    };
 } HyperluMFSN;
 
 typedef struct HyperluMFPlan
@@ -87,7 +91,6 @@ typedef struct HyperluMFPlan
     size_t   cb_caps[256];
     double  *front_bufs[256];
     size_t   front_caps[256];
-    int      alloc_threads;
 
     /* Atomic counters for parallel execution (cache-line isolated) */
     _Alignas(64) volatile int par_next_sub;
@@ -671,21 +674,22 @@ static void mf_mark_spine(HyperluMFPlan *p, _uint_t s)
     }
 }
 
-static void mf_compute_cb_stack_req(const HyperluMFPlan *p, _uint_t s, size_t cur_used, size_t *max_req)
+/* Compile the fixed postorder stack layout once. Sibling results coexist
+ * until assembly. The parent then overwrites their slots, so the peak is
+ * a maximum, never the sum of parent and children. Subtree roots publish
+ * directly into the shared spine pool, outside this worker's stack. */
+static void mf_plan_cb_stack(HyperluMFPlan *p, _uint_t s, size_t base, size_t *peak)
 {
-    const HyperluMFSN *sn = &p->sns[s];
-    size_t my_cb = (size_t)sn->m * sn->m_ld;
-    size_t sum_ch = 0;
-    _uint_t ci;
-    if (my_cb + cur_used > *max_req) *max_req = my_cb + cur_used;
-    for (ci = 0; ci < sn->nchild; ++ci)
+    HyperluMFSN *sn = &p->sns[s];
+    sn->cb_offset = base;
+    size_t next = base;
+    for (_uint_t i = 0; i < sn->nchild; ++i)
     {
-        _uint_t ch = p->children[sn->ch_off + ci];
-        size_t ch_cb = (size_t)p->sns[ch].m * p->sns[ch].m_ld;
-        mf_compute_cb_stack_req(p, ch, cur_used + sum_ch, max_req);
-        sum_ch += ch_cb;
+        _uint_t ch = p->children[sn->ch_off + i];
+        mf_plan_cb_stack(p, ch, next, peak);
+        next += (size_t)p->sns[ch].m * p->sns[ch].m_ld;
     }
-    if (sum_ch + my_cb + cur_used > *max_req) *max_req = sum_ch + my_cb + cur_used;
+    if (next > *peak) *peak = next;
 }
 
 static void mf_tag_sub(HyperluMFPlan *p, _uint_t s, int sid)
@@ -998,7 +1002,6 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
             if (sn->is_spine)
             {
                 p->spine_order[p->n_spine++] = s;
-                sp_tot += (((size_t)sn->m * sn->m_ld + 3U) & ~3ULL);
             }
             else if (sn->parent == HYPERLU_EMPTY || p->sns[sn->parent].is_spine)
             {
@@ -1006,6 +1009,9 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
                 p->subtrees[p->n_subtrees++] = s;
                 mf_tag_sub(p, s, sid);
             }
+            /* Reserve all cross-task outputs once, before worker dispatch. */
+            if (sn->is_spine || (sn->parent != HYPERLU_EMPTY && p->sns[sn->parent].is_spine))
+                sp_tot += (((size_t)sn->m * sn->m_ld + 3U) & ~3ULL);
         }
         mf_sort_subtrees(p->sns, p->subtrees, ch_cnt, p->n_subtrees);
 
@@ -1033,7 +1039,7 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
                 sn->D = p->lu_pool + doff; doff += ds;
                 sn->U = (sn->m > 0) ? (p->lu_pool + uoff) : NULL; uoff += us;
                 sn->L = (sn->m > 0) ? (p->lu_pool + loff) : NULL; loff += ls;
-                if (sn->is_spine && sn->m > 0)
+                if (sn->m > 0 && (sn->is_spine || (sn->parent != HYPERLU_EMPTY && p->sns[sn->parent].is_spine)))
                 {
                     size_t cs = (((size_t)sn->m * sn->m_ld + 3U) & ~3ULL);
                     sn->spine_cb = p->spine_pool + soff;
@@ -1046,7 +1052,7 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
         {
             size_t max_cb = 0, max_fd = 0;
             for (s = 0; s < p->n_subtrees; ++s)
-                mf_compute_cb_stack_req(p, p->subtrees[s], 0, &max_cb);
+                mf_plan_cb_stack(p, p->subtrees[s], 0, &max_cb);
             for (s = 0; s < p->nsn; ++s)
             {
                 size_t F = (size_t)p->sns[s].bs + p->sns[s].m;
@@ -1250,12 +1256,11 @@ static int mf_panel_and_copy(
     return HYPERLU_OK;
 }
 
-/* Recursively factorize a non-spine subtree using worker-private LIFO CB stack.
- * Writes this node's CB of size (m * m_ld) starting at cb_stack[sp] and returns new sp. */
 static inline void mf_extend_add_rows(
     double * __restrict M, _uint_t ld, const double * __restrict cb, _uint_t cld,
     const _uint_t * __restrict rel, _uint_t cm, _uint_t r0, _uint_t r1);
 
+/* Replay planned offsets. Only subtree roots publish to the shared pool. */
 static int mf_run_subtree(
     HyperLUContext *ctx,
     HyperluMFPlan *p,
@@ -1263,36 +1268,21 @@ static int mf_run_subtree(
     int tid,
     const double *ax,
     int check_stab,
-    size_t sp_in,
-    size_t *sp_out,
     _uint_t *sing_row)
 {
     HyperluMFSN *sn = &p->sns[s];
     _uint_t bs = sn->bs, m = sn->m, F = bs + m, ld = (F + 3U) & ~3U;
     _uint_t ci, i;
-    size_t ch_sp[64];
-    size_t sp = sp_in;
     double *cb_stack = p->cb_stacks[tid];
     double *M = p->front_bufs[tid];
     int rc;
-
-    /* For nodes with arbitrary fanout, allocate temp ch_sp if > 64 */
-    size_t *ch_sp_ptr = ch_sp;
-    size_t *ch_sp_heap = NULL;
-    if (sn->nchild > 64)
-    {
-        ch_sp_heap = (size_t *)malloc((size_t)sn->nchild * sizeof(size_t));
-        if (!ch_sp_heap) return HYPERLU_ERR_OOM;
-        ch_sp_ptr = ch_sp_heap;
-    }
 
     /* 1. Recurse on children (all CBs pushed on worker's private L2-hot stack) */
     for (ci = 0; ci < sn->nchild; ++ci)
     {
         _uint_t ch = p->children[sn->ch_off + ci];
-        ch_sp_ptr[ci] = sp;
-        rc = mf_run_subtree(ctx, p, ch, tid, ax, check_stab, sp, &sp, sing_row);
-        if (rc != HYPERLU_OK) { free(ch_sp_heap); return rc; }
+        rc = mf_run_subtree(ctx, p, ch, tid, ax, check_stab, sing_row);
+        if (rc != HYPERLU_OK) return rc;
     }
 
     /* 2. Zero front & scatter A */
@@ -1307,10 +1297,9 @@ static int mf_run_subtree(
     for (ci = 0; ci < sn->nchild; ++ci)
     {
         const HyperluMFSN *ch = &p->sns[p->children[sn->ch_off + ci]];
-        const double *cb = cb_stack + ch_sp_ptr[ci];
+        const double *cb = cb_stack + ch->cb_offset;
         mf_extend_add_rows(M, ld, cb, ch->m_ld, ch->rel, ch->m, 0, ch->m);
     }
-    free(ch_sp_heap);
 
     /* 4. Factorize panel [D U; L] and copy to permanent storage */
     rc = mf_panel_and_copy(ctx, p, sn, M, ld, ax, check_stab, sing_row);
@@ -1327,14 +1316,9 @@ static int mf_run_subtree(
                      M + (size_t)bs * ld + last_b0, ld,
                      M + (size_t)last_b0 * ld + bs, ld,
                      0, m, 0, m, klen);
-        cb_out = cb_stack + sp_in;
+        cb_out = sn->spine_cb ? sn->spine_cb : cb_stack + sn->cb_offset;
         for (i = 0; i < m; ++i)
             memcpy(cb_out + (size_t)i * sn->m_ld, M + (size_t)(bs + i) * ld + bs, (size_t)m * sizeof(double));
-        *sp_out = sp_in + (size_t)m * sn->m_ld;
-    }
-    else
-    {
-        *sp_out = sp_in;
     }
     return HYPERLU_OK;
 }
@@ -1377,58 +1361,9 @@ static int mf_spine_assemble_and_panel(
     return HYPERLU_OK;
 }
 
-/* Note: allocate spine_cb for direct-child subtree roots of spine nodes! */
 static inline int mf_barrier_wait(HyperluMFPlan *p, int threads)
 {
     return hyperlu_front_barrier(&p->par_barrier_cnt, &p->par_barrier_gen, threads, &p->par_error);
-}
-
-/* Ensure direct-child subtree roots of spine nodes have a spine_cb slot! */
-static int mf_ensure_subtree_cbs(HyperluMFPlan *p)
-{
-    _uint_t i;
-    size_t extra = 0;
-    if (p->alloc_threads) return HYPERLU_OK;
-    for (i = 0; i < p->n_subtrees; ++i)
-    {
-        HyperluMFSN *sn = &p->sns[p->subtrees[i]];
-        if (sn->m > 0 && !sn->spine_cb)
-            extra += (((size_t)sn->m * sn->m_ld + 3U) & ~3ULL);
-    }
-    if (extra > 0)
-    {
-        void *np = NULL;
-        size_t old_sz = p->spine_pool_sz;
-        if (posix_memalign(&np, 32, (old_sz + extra) * sizeof(double)) != 0) return HYPERLU_ERR_OOM;
-        if (p->spine_pool)
-        {
-            double *new_pool = (double *)np;
-            size_t s;
-            memcpy(new_pool, p->spine_pool, old_sz * sizeof(double));
-            for (s = 0; s < p->nsn; ++s)
-                if (p->sns[s].spine_cb)
-                    p->sns[s].spine_cb = new_pool + (p->sns[s].spine_cb - p->spine_pool);
-            free(p->spine_pool);
-            p->spine_pool = new_pool;
-        }
-        else p->spine_pool = (double *)np;
-        {
-            size_t off = old_sz;
-            for (i = 0; i < p->n_subtrees; ++i)
-            {
-                HyperluMFSN *sn = &p->sns[p->subtrees[i]];
-                if (sn->m > 0 && !sn->spine_cb)
-                {
-                    size_t cs = (((size_t)sn->m * sn->m_ld + 3U) & ~3ULL);
-                    sn->spine_cb = p->spine_pool + off;
-                    off += cs;
-                }
-            }
-            p->spine_pool_sz = off;
-        }
-    }
-    p->alloc_threads = 1;
-    return HYPERLU_OK;
 }
 
 /* ============================================================================
@@ -1443,8 +1378,6 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
     int check_stab = ctx->par_check_piv_stab;
     if (!p) return HYPERLU_ERR_NOT_ANALYZED;
 
-    rc = mf_ensure_subtree_cbs(p);
-    if (rc != HYPERLU_OK) return rc;
     rc = mf_ensure_worker_bufs(p, 0, p->max_sub_cb, p->max_front_d);
     if (rc != HYPERLU_OK) return rc;
 
@@ -1456,12 +1389,8 @@ int hyperlu_mf_factor_serial(HyperLUContext *ctx, const _double_t *ax)
     for (i = 0; i < p->n_subtrees; ++i)
     {
         _uint_t s = p->subtrees[i];
-        HyperluMFSN *sn = &p->sns[s];
-        size_t sp_out = 0;
-        rc = mf_run_subtree(ctx, p, s, 0, ax, check_stab, 0, &sp_out, &p->par_sing_row);
+        rc = mf_run_subtree(ctx, p, s, 0, ax, check_stab, &p->par_sing_row);
         if (rc != HYPERLU_OK) { ctx->stat[18] = (double)p->par_sing_row; return rc; }
-        if (sn->m > 0 && sn->spine_cb)
-            memcpy(sn->spine_cb, p->cb_stacks[0], (size_t)sn->m * sn->m_ld * sizeof(double));
     }
 
     /* Run spine nodes in exact postorder */
@@ -1777,16 +1706,13 @@ void hyperlu_mf_worker_entry(HyperLUContext *ctx, int tid)
     {
         int idx;
         _uint_t s;
-        HyperluMFSN *sn;
-        size_t sp_out = 0;
         _uint_t sing_row = 0;
         int rc;
         if (__atomic_load_n(&p->par_error, __ATOMIC_RELAXED) != HYPERLU_OK) break;
         idx = __atomic_fetch_add(&p->par_next_sub, 1, __ATOMIC_RELAXED);
         if (idx >= (int)p->n_subtrees) break;
         s = p->subtrees[idx];
-        sn = &p->sns[s];
-        rc = mf_run_subtree(ctx, p, s, tid, ax, check_stab, 0, &sp_out, &sing_row);
+        rc = mf_run_subtree(ctx, p, s, tid, ax, check_stab, &sing_row);
         if (rc != HYPERLU_OK)
         {
             int exp = HYPERLU_OK;
@@ -1794,8 +1720,6 @@ void hyperlu_mf_worker_entry(HyperLUContext *ctx, int tid)
                 p->par_sing_row = sing_row;
             break;
         }
-        if (sn->m > 0 && sn->spine_cb)
-            memcpy(sn->spine_cb, p->cb_stacks[tid], (size_t)sn->m * sn->m_ld * sizeof(double));
     }
 
     /* Phase 2: Collaborative spine supernodes — parallel memset, extend-add, TRSM, DGEMM, and extract! */
@@ -2071,10 +1995,7 @@ void hyperlu_mf_worker_entry(HyperLUContext *ctx, int tid)
 int hyperlu_mf_factor_parallel(HyperLUContext *ctx, const _double_t *ax, int threads)
 {
     HyperluMFPlan *p = (HyperluMFPlan *)ctx->mf_plan;
-    int rc;
     if (!p) return HYPERLU_ERR_NOT_ANALYZED;
-    rc = mf_ensure_subtree_cbs(p);
-    if (rc != HYPERLU_OK) return rc;
 
     p->par_ax = ax;
     p->par_next_sub = 0;
