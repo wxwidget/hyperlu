@@ -103,10 +103,14 @@ test: check
 $(BUILD)/test-mf_stack $(BUILD)/test-mf_stack-i64: private CFLAGS += $(OPT_FMA)
 $(BUILD)/test-mf_stack $(BUILD)/test-mf_stack-i64: hyperlu_mf_real.c
 
+$(BUILD)/test-order_screen $(BUILD)/test-order_screen-i64: hyperlu_analyze.c
+$(BUILD)/test-order_screen $(BUILD)/test-order_screen-i64: CFLAGS += -Wno-unused-function
+
 $(BUILD)/test-correction: benchmarks/correction.h benchmarks/mm_loader.h
 $(BUILD)/test-correction: CFLAGS += -Wno-unused-function
 
-check: $(BUILD)/test-dfn $(BUILD)/test-particle $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction $(BUILD)/test-mf_stack
+check: $(BUILD)/test-order_screen $(BUILD)/test-dfn $(BUILD)/test-particle $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction $(BUILD)/test-mf_stack
+	$(BUILD)/test-order_screen
 	$(BUILD)/test-dfn
 	$(BUILD)/test-particle
 	$(BUILD)/test-mf_stack
@@ -115,7 +119,8 @@ check: $(BUILD)/test-dfn $(BUILD)/test-particle $(BUILD)/test-unit $(BUILD)/test
 	$(BUILD)/test-regression
 	python3 -m unittest discover -s tests -p 'test_*.py'
 
-check-int64: $(BUILD)/test-particle-i64 $(BUILD)/test-unit-i64 $(BUILD)/test-regression-i64 $(BUILD)/test-mf_stack-i64
+check-int64: $(BUILD)/test-order_screen-i64 $(BUILD)/test-particle-i64 $(BUILD)/test-unit-i64 $(BUILD)/test-regression-i64 $(BUILD)/test-mf_stack-i64
+	$(BUILD)/test-order_screen-i64
 	$(BUILD)/test-particle-i64
 	$(BUILD)/test-mf_stack-i64
 	$(BUILD)/test-unit-i64
@@ -136,7 +141,7 @@ $(BUILD)/test-dfn: tests/dfn.cpp include/hyperlu_dfn.hpp benchmarks/dfn_full.hpp
 
 # Apply the shared style to new modules without rewriting historical kernels.
 CLANG_FORMAT ?= clang-format
-STYLE_FILES = benchmarks/bench_klu_workflow.c \
+STYLE_FILES = tests/order_screen.c benchmarks/bench_klu_workflow.c \
               hyperlu_particle.c include/hyperlu_particle.h benchmarks/bench_particle.c tests/particle.c \
               include/hyperlu_dfn.hpp benchmarks/bench_dfn.cpp benchmarks/dfn_full.hpp tests/dfn.cpp
 .PHONY: check-format

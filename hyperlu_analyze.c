@@ -64,6 +64,47 @@ static int inexpensive_pattern(const HyperluOrderCand *c, _uint_t arcs)
            c->pred_nnz <= 8.0 * arcs && c->pred_flops <= 192.0 * c->pred_nnz;
 }
 
+/* C10-017. For low-degree circuit graphs compare the predicted work
+ * per factor entry (sum d^2 / sum d) before paying for a second traversal.
+ * These are cost heuristics for the undirected envelope, not LU bounds.
+ * Keep each probe in its original slot for tie breaking and full fallback. */
+static int screen_sparse_order(HyperLUContext *ctx, HyperluOrderCand *candidates,
+                               int count, _uint_t arcs, int *first, int *second)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        if (candidates[i].method == ORDERING_AMO2)
+            *first = i;
+        if (candidates[i].method == ORDERING_AMO3)
+            *second = i;
+    }
+
+    int alternate = *second;
+    *second = -1;
+    if (*first < 0 || hyperlu_run_ordering_candidate(ctx, &candidates[*first]) != HYPERLU_OK)
+        return 0;
+    const HyperluOrderCand *a = &candidates[*first];
+    if (a->pred_nnz > 0 && a->pred_nnz <= 3.0 * arcs && a->pred_flops >= 0 &&
+        a->pred_flops <= 32.0 * a->pred_nnz)
+        return 1;
+
+    *second = alternate;
+    if (*second < 0 || hyperlu_run_ordering_candidate(ctx, &candidates[*second]) != HYPERLU_OK)
+        return 0;
+    const HyperluOrderCand *b = &candidates[*second];
+    if (inexpensive_pattern(a, arcs) && inexpensive_pattern(b, arcs))
+        return 1;
+
+    /* Above the normal work budget require both estimates to agree
+     * within 1/8, and cap the work and fill of both candidates. */
+    double fill = fmax(a->pred_nnz, b->pred_nnz);
+    double work = fmax(a->pred_flops, b->pred_flops);
+    return fill > 0 && work > 0 && fill <= 6.0 * arcs &&
+           work <= 256.0 * fmin(a->pred_nnz, b->pred_nnz) &&
+           fill <= 1.125 * fmin(a->pred_nnz, b->pred_nnz) &&
+           work <= 1.125 * fmin(a->pred_flops, b->pred_flops);
+}
+
 /* Every worker reads the same graph until dispatch joins. Preserve the
  * method list order when breaking equal-cost ties, including on SCCs. */
 static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap,
@@ -72,7 +113,7 @@ static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap
 {
     HyperluOrderCand candidates[7] = {0};
     /* C10-002 shortlist. Explicit orderings and minimum-fill mode keep
-     * their original semantics. The default still evaluates all methods. */
+     * their original semantics. Positive cfg[27] keeps the previous shortlist. */
     int fast = ctx->cfg[27] > 0 && (int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL &&
                ctx->cfg[22] >= 0 && !ctx->disable_schur && n > 512;
     int parallel = (int)ctx->cfg[3] == ORDERING_BEST_PARALLEL && n >= 256;
@@ -101,7 +142,13 @@ static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap
 #ifdef HYPERLU_TRY_AMO2
         screen = 1;
 #endif
-        if (screen && !block && !ctx->disable_schur && !ctx->is_complex && !use_nnz &&
+        if (ctx->cfg[27] == 0 && !ctx->is_complex && !ctx->disable_schur &&
+            !use_nnz && (int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL &&
+            n >= 65536 && ap[n] && ap[n] <= 6.0 * n)
+        {
+            accept = screen_sparse_order(ctx, candidates, count, ap[n], &probe, &second);
+        }
+        else if (screen && !block && !ctx->disable_schur && !ctx->is_complex && !use_nnz &&
             (int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL)
         {
             for (int i = 0; i < count; ++i)

@@ -66,17 +66,19 @@ static void rebuild_after_singular_update(void)
 
 /* A real tridiagonal graph fits the H1-007 work and fill budgets.
  * Exercise plan ownership across repeated Analyze and changed values. */
-static void serial_order_probe(void)
+static void serial_order_probe(_uint_t n)
 {
-    enum { n = 600 };
-    _uint_t ap[n+1], ai[3*n], nz = 0;
-    double ax[3*n], rhs[n], expected[n];
+    enum { capacity = 65536 };
+    static _uint_t ap[capacity + 1], ai[3 * capacity];
+    static double ax[3 * capacity], rhs[capacity], expected[capacity];
+    _uint_t nz = 0;
+    CHECK(n > 0 && n <= capacity);
     IHyperLU solver = NULL;
     double *cfg;
     const double *stats;
     CHECK(HyperLU_Initialize(&solver, &cfg, &stats, NULL) == 0);
     cfg[3] = ORDERING_BEST_SEQUENTIAL;
-    for (int i = 0; i < n; ++i)
+    for (_uint_t i = 0; i < n; ++i)
     {
         ap[i] = nz;
         if (i) ai[nz++] = i-1;
@@ -86,9 +88,9 @@ static void serial_order_probe(void)
     }
     ap[n] = nz;
     CHECK(cfg[27] == 0);
-    for (int round = 0; round < 3; ++round)
+    for (int round = 0; round < 4; ++round)
     {
-        cfg[27] = round != 0;
+        cfg[27] = round == 3 ? -1 : round != 0;
         cfg[22] = round == 2 ? -1 : 0;
         for (int step = 0; step < 3; ++step)
         {
@@ -105,7 +107,8 @@ static void serial_order_probe(void)
             {
                 CHECK(HyperLU_Analyze(solver, n, ax, ai, ap, MATRIX_ROW_REAL,
                                       NULL, NULL, NULL, NULL) == 0);
-                if (round == 1) CHECK(stats[16] == ORDERING_AMO2);
+                if (round == 1 || (!round && n == capacity))
+                    CHECK(stats[16] == ORDERING_AMO2);
 #ifdef HYPERLU_TRY_AMO2
                 if (!round) CHECK(stats[16] == ORDERING_AMO2);
 #endif
@@ -159,7 +162,8 @@ static void complex_block_updates(void)
 int main(void)
 {
     complex_block_updates();
-    serial_order_probe();
+    serial_order_probe(600);
+    serial_order_probe(65536);
     changed_values_and_pattern(1);
     changed_values_and_pattern(2);
     changed_values_and_pattern(4);

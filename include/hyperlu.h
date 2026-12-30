@@ -81,9 +81,10 @@ cfg[26]: experimental fixed-pivot rank updates for serial real multifrontal LU.
          Set >0 before Analyze together with cfg[24]>0. Up to 16 small slot
          changes may form up to four outer products. Check residuals as
          roundoff differs from replay. [default] 0
-cfg[27]: >0 before Analyze enables a two-method ordering shortlist when using
-         ORDERING_BEST_SEQUENTIAL, flop scoring and graphs larger than 512.
-         If both exceed the cost budget, all methods compete. May increase fill. [default] 0
+cfg[27]: For ORDERING_BEST_SEQUENTIAL with flop scoring, 0 screens AMO2/AMO3
+         on sparse real graphs of at least 65536 vertices (including SCCs).
+         Positive enables the legacy shortlist above 512 vertices. Negative
+         requests full search. Screening may increase fill. [default] 0
 */
 
 /*-------------------------------------------------------------------------------------------------*/
