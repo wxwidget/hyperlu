@@ -32,9 +32,8 @@ enum { MF_EDIT_LIMIT = 16, MF_RANK_LIMIT = 4, MF_RANK_REFRESH = 64 };
 
 typedef struct HyperluMFScat
 {
-    size_t  ax_pos;
-    _uint_t r;
-    _uint_t c;
+    _uint_t ax_pos;
+    _uint_t dst; /* Padded, row-major front offset. See C10-018. */
 } HyperluMFScat;
 
 typedef struct HyperluMFSN
@@ -1190,9 +1189,10 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
             _uint_t col = ctx->b_step[q], sc = p->r2s[col];
             _uint_t owner = sc < sr ? sc : sr;
             HyperluMFScat *entry = p->sns[owner].scats + sc_cnt[owner]++;
-            entry->r = k;
-            entry->c = col;
-            entry->ax_pos = ctx->b_map[q];
+            /* Temporarily hold the reordered slot and row. No second
+             * allocation is needed to compile the two-address copy. */
+            entry->ax_pos = q;
+            entry->dst = k;
         }
     }
 
@@ -1205,10 +1205,15 @@ static int mf_build(HyperLUContext *ctx, int symmetric_pattern)
         for (_uint_t j = 0; j < sn->nscat; ++j)
         {
             HyperluMFScat *entry = &sn->scats[j];
-            _uint_t lr = pos_map[entry->r], lc = pos_map[entry->c];
+            _uint_t slot = entry->ax_pos;
+            _uint_t lr = pos_map[entry->dst], lc = pos_map[ctx->b_step[slot]];
             if (lr == HYPERLU_EMPTY || lc == HYPERLU_EMPTY) goto FAIL;
-            entry->r = lr;
-            entry->c = lc;
+            /* The general front engine remains available if a padded
+             * offset would overflow a narrow index. */
+            size_t ld = ((size_t)sn->bs + sn->m + 3) & ~(size_t)3;
+            if (lr > (HYPERLU_EMPTY - lc) / ld) goto FAIL;
+            entry->dst = (_uint_t)(lr * ld + lc);
+            entry->ax_pos = ctx->b_map[slot];
         }
         for (_uint_t r = 0; r < sn->bs; ++r) pos_map[sn->s0 + r] = HYPERLU_EMPTY;
         for (_uint_t q = 0; q < sn->m; ++q) pos_map[sn->cols[q]] = HYPERLU_EMPTY;
@@ -1625,6 +1630,49 @@ static inline void mf_extend_add_rows(
     double * __restrict M, _uint_t ld, const double * __restrict cb, _uint_t cld,
     const _uint_t * __restrict rel, _uint_t cm, _uint_t r0, _uint_t r1);
 
+/* C10-018. One eliminated circuit node leaves a rank-one update.
+ * The child contributions have all been consumed, so their stack slots
+ * can now receive the parent block directly. Preserve panel error order. */
+static inline int mf_single_pivot(HyperLUContext *ctx, HyperluMFSN *sn, const double *M, _uint_t ld,
+                                  double *out, int check_stab, _uint_t *sing_row)
+{
+    double pivot = M[0], apiv = fabs(pivot), largest = apiv;
+    _uint_t m = sn->m;
+    if (check_stab)
+    {
+        for (_uint_t j = 0; j < m; ++j)
+        {
+            double v = fabs(M[j + 1]);
+            if (v > largest)
+                largest = v;
+        }
+    }
+    if (apiv == 0.0 || (check_stab && apiv < 1e-12 * largest))
+    {
+        *sing_row = ctx->row_perm[sn->s0];
+        return HYPERLU_ERR_NUM_SINGULAR;
+    }
+    if (hyperlu_is_bad_double(pivot))
+    {
+        *sing_row = ctx->row_perm[sn->s0];
+        return HYPERLU_ERR_ABNORMAL_VAL;
+    }
+    double inv = 1.0 / pivot;
+    ctx->diag_inv[sn->s0] = inv;
+    sn->D[0] = pivot;
+    for (_uint_t j = 0; j < m; ++j)
+        sn->U[j] = M[j + 1];
+    for (_uint_t i = 0; i < m; ++i)
+    {
+        const double *row = M + (size_t)(i + 1) * ld;
+        double l = row[0] * inv;
+        sn->L[i] = l;
+        for (_uint_t j = 0; j < m; ++j)
+            out[(size_t)i * sn->m_ld + j] = row[j + 1] - l * M[j + 1];
+    }
+    return HYPERLU_OK;
+}
+
 /* Retained children survive stack reuse. All others must be replayed. */
 static int mf_run_subtree(
     HyperLUContext *ctx,
@@ -1656,7 +1704,7 @@ static int mf_run_subtree(
     for (i = 0; i < sn->nscat; ++i)
     {
         const HyperluMFScat *sc = &sn->scats[i];
-        M[(size_t)sc->r * ld + sc->c] = ax[sc->ax_pos];
+        M[sc->dst] = ax[sc->ax_pos];
     }
 
     /* 3. Extend-Add children CBs into front M (AVX2 contiguous runs) */
@@ -1665,6 +1713,12 @@ static int mf_run_subtree(
         const HyperluMFSN *ch = &p->sns[p->children[sn->ch_off + ci]];
         const double *cb = ch->spine_cb ? ch->spine_cb : cb_stack + ch->cb_offset;
         mf_extend_add_rows(M, ld, cb, ch->m_ld, ch->rel, ch->m, 0, ch->m);
+    }
+
+    if (bs == 1 && m > 0 && m < 8)
+    {
+        double *out = sn->spine_cb ? sn->spine_cb : cb_stack + sn->cb_offset;
+        return mf_single_pivot(ctx, sn, M, ld, out, check_stab, sing_row);
     }
 
     /* 4. Factorize panel [D U; L] and copy to permanent storage */
@@ -1702,7 +1756,7 @@ static int mf_spine_assemble_and_panel(
     for (i = 0; i < sn->nscat; ++i)
     {
         const HyperluMFScat *sc = &sn->scats[i];
-        M[(size_t)sc->r * ld + sc->c] = ax[sc->ax_pos];
+        M[sc->dst] = ax[sc->ax_pos];
     }
     for (ci = 0; ci < sn->nchild; ++ci)
     {
@@ -1816,8 +1870,9 @@ static size_t mf_compile_products(const HyperluMFPlan *p, MFProduct *out)
         _uint_t owner = mf_rank_owner(p, offset);
         const HyperluMFSN *sn = p->sns + owner;
         const HyperluMFScat *sc = p->scat_pool + offset;
-        terms[i] = (MFTerm){owner, mf_global_step(sn,sc->r),
-                           mf_global_step(sn,sc->c), p->rank_delta[i]};
+        _uint_t ld = (sn->bs + sn->m + 3U) & ~3U;
+        terms[i] = (MFTerm){owner, mf_global_step(sn, sc->dst / ld),
+                           mf_global_step(sn, sc->dst % ld), p->rank_delta[i]};
     }
     for (size_t i=0; i<n; ++i)
     {
@@ -2195,13 +2250,13 @@ static void mf_assemble_spine_rows(const HyperluMFPlan *p, const HyperluMFSN *sn
     while (lo < hi)
     {
         _uint_t mid = lo + (hi - lo) / 2;
-        if (sn->scats[mid].r >= end) lo = mid + 1;
+        if (sn->scats[mid].dst >= (size_t)end * ld) lo = mid + 1;
         else hi = mid;
     }
-    for (; lo < sn->nscat && sn->scats[lo].r >= begin; ++lo)
+    for (; lo < sn->nscat && sn->scats[lo].dst >= (size_t)begin * ld; ++lo)
     {
         const HyperluMFScat *sc = &sn->scats[lo];
-        M[(size_t)sc->r * ld + sc->c] = ax[sc->ax_pos];
+        M[sc->dst] = ax[sc->ax_pos];
     }
 
     /* Keep the previous accumulation order for each destination row. */
@@ -2235,7 +2290,7 @@ static void mf_factor_small_spine(HyperLUContext *ctx, HyperluMFPlan *p, Hyperlu
     for (r = 0; r < sn->nscat; ++r)
     {
         const HyperluMFScat *sc = &sn->scats[r];
-        M[(size_t)sc->r * ld + sc->c] = ax[sc->ax_pos];
+        M[sc->dst] = ax[sc->ax_pos];
     }
     for (ci = 0; ci < sn->nchild; ++ci)
     {

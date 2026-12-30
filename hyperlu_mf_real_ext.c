@@ -444,7 +444,11 @@ typedef struct {
     double  *l_data;      /* (bs + m) * l_ld: [L11 ; L21] */
     double  *spine_cb;    /* m * cb_ld */
     _uint_t  in_spine;
-    double   subtree_flops;
+    union
+    {
+        double subtree_flops;
+        size_t cb_offset; /* Worker-relative address after subtree scheduling. */
+    };
 } HyperluRMFESN;
 
 typedef struct {
@@ -455,9 +459,8 @@ typedef struct {
     _uint_t    *r2s;
     _uint_t    *children;
     _uint_t    *rel_pos;
-    _uint_t    *b_r;
-    _uint_t    *b_c;
-    size_t     *b_mp;
+    size_t     *b_dst; /* Padded front index, independent of CSR index width. */
+    _uint_t    *b_mp;
     double     *b_scale;
 
     /* Subtree & Spine Parallel Scheduling */
@@ -530,8 +533,7 @@ void hyperlu_mf_free_real_ext(HyperLUContext *ctx)
     free(p->r2s);
     free(p->children);
     free(p->rel_pos);
-    free(p->b_r);
-    free(p->b_c);
+    free(p->b_dst);
     free(p->b_mp);
     free(p->b_scale);
     free(p->subtrees);
@@ -591,6 +593,7 @@ static void rmfe_cb_req(const HyperluRMFEPlan *p, _uint_t s, size_t cur_stk, siz
 {
     _uint_t ci;
     size_t add = 0;
+    p->sns[s].cb_offset = cur_stk;
     for (ci = 0; ci < p->sns[s].n_child; ++ci)
     {
         _uint_t c = p->children[p->sns[s].ch_off + ci];
@@ -751,8 +754,8 @@ int hyperlu_mf_build_real_ext(HyperLUContext *ctx)
     _uint_t n = ctx->n, k, s, s0;
     _uint_t *lc_cnt = NULL, *lc_ap = NULL, *lc_ai = NULL, *cur = NULL;
     _uint_t *r2s = NULL, *ch_cnt = NULL, *pos_map = NULL, *sc_cnt = NULL, *sc_off = NULL;
-    _uint_t *b_r = NULL, *b_c = NULL;
-    size_t *b_mp = NULL;
+    size_t *b_dst = NULL;
+    _uint_t *b_mp = NULL;
     double *b_scale = NULL;
     _uint_t *en_head = NULL;
     HyperluRMFESN *sns = NULL;
@@ -1001,12 +1004,11 @@ int hyperlu_mf_build_real_ext(HyperLUContext *ctx)
 
     sc_cnt = (_uint_t *)calloc((size_t)p->nsn, sizeof(_uint_t));
     sc_off = (_uint_t *)malloc((size_t)p->nsn * sizeof(_uint_t));
-    b_r    = (_uint_t *)malloc((bnz ? bnz : 1) * sizeof(_uint_t));
-    b_c    = (_uint_t *)malloc((bnz ? bnz : 1) * sizeof(_uint_t));
-    b_mp   = (size_t *)malloc((bnz ? bnz : 1) * sizeof(size_t));
+    b_dst = malloc((bnz ? bnz : 1) * sizeof(*b_dst));
+    b_mp = malloc((bnz ? bnz : 1) * sizeof(*b_mp));
     if (ctx->has_static_scale)
         b_scale = (double *)malloc((bnz ? bnz : 1) * sizeof(double));
-    if (!sc_cnt || !sc_off || !b_r || !b_c || !b_mp || (ctx->has_static_scale && !b_scale)) goto FAIL;
+    if (!sc_cnt || !sc_off || !b_dst || !b_mp || (ctx->has_static_scale && !b_scale)) goto FAIL;
 
     for (k = 0; k < n; ++k)
     {
@@ -1061,8 +1063,7 @@ int hyperlu_mf_build_real_ext(HyperLUContext *ctx)
                 lc = sc - sn->s0;
             }
             _uint_t pos = sc_off[tf]++;
-            b_r[pos]  = lr;
-            b_c[pos]  = lc;
+            b_dst[pos] = (size_t)lr * sn->f_ld + lc;
             b_mp[pos] = ctx->b_map[q];
             if (b_scale)
             {
@@ -1071,7 +1072,7 @@ int hyperlu_mf_build_real_ext(HyperLUContext *ctx)
             }
         }
     }
-    p->b_r = b_r; p->b_c = b_c; p->b_mp = b_mp; p->b_scale = b_scale;
+    p->b_dst = b_dst; p->b_mp = b_mp; p->b_scale = b_scale;
 
     {
         double tot_fl = 0.0;
@@ -1218,8 +1219,7 @@ FAIL:
     if (!p || p->r2s != r2s) free(r2s);
     if (!p || p->sns != sns) free(sns);
     free(ch_cnt); free(pos_map); free(sc_cnt); free(sc_off);
-    if (!p || p->b_r != b_r) free(b_r);
-    if (!p || p->b_c != b_c) free(b_c);
+    if (!p || p->b_dst != b_dst) free(b_dst);
     if (!p || p->b_mp != b_mp) free(b_mp);
     if (!p || p->b_scale != b_scale) free(b_scale);
     free(en_head);
@@ -1256,7 +1256,7 @@ static int rmfe_ensure_worker(HyperluRMFEPlan *p, int tid, size_t need_cb, size_
 
 static void rmfe_scatter_and_assemble(
     const HyperluRMFEPlan *p, const HyperluRMFESN *sn,
-    double *F, const double *ax, double *const *child_cbs)
+    double *F, const double *ax, const double *stack)
 {
     _uint_t bs = sn->bs, m = sn->m, dim = bs + m, ld = sn->f_ld;
     size_t plane = (size_t)dim * (size_t)ld;
@@ -1266,19 +1266,20 @@ static void rmfe_scatter_and_assemble(
     if (p->b_scale)
     {
         for (_uint_t q = sn->sc_off; q < sc_e; ++q)
-            F[(size_t)p->b_r[q] * ld + p->b_c[q]] = p->b_scale[q] * ax[p->b_mp[q]];
+            F[p->b_dst[q]] = p->b_scale[q] * ax[p->b_mp[q]];
     }
     else
     {
         for (_uint_t q = sn->sc_off; q < sc_e; ++q)
-            F[(size_t)p->b_r[q] * ld + p->b_c[q]] = ax[p->b_mp[q]];
+            F[p->b_dst[q]] = ax[p->b_mp[q]];
     }
     for (ci = 0; ci < sn->n_child; ++ci)
     {
         _uint_t c = p->children[sn->ch_off + ci];
         const HyperluRMFESN *ch = &p->sns[c];
         if (ch->m == 0) continue;
-        rmfe_extend_add(F, ld, child_cbs[ci], ch->cb_ld, p->rel_pos + ch->rel_off, ch->m);
+        const double *cb = ch->spine_cb ? ch->spine_cb : stack + ch->cb_offset;
+        rmfe_extend_add(F, ld, cb, ch->cb_ld, p->rel_pos + ch->rel_off, ch->m);
     }
 }
 
@@ -1468,13 +1469,32 @@ static void rmfe_extract_factors_and_cb(const HyperluRMFESN *sn, const double *F
 
 static int rmfe_factor_front_serial(
     HyperLUContext *ctx, const HyperluRMFEPlan *p, const HyperluRMFESN *sn,
-    double *F, const double *ax, double *const *child_cbs, double *cb_out,
+    double *F, const double *ax, const double *stack, double *cb_out,
     int check_stab, _uint_t *sing_row)
 {
     _uint_t bs = sn->bs, m = sn->m, dim = bs + m, ld = sn->f_ld, k0;
     const _uint_t PB = 32U;
 
-    rmfe_scatter_and_assemble(p, sn, F, ax, child_cbs);
+    /* A one-by-one BTF leaf has no child or Schur update. Read its
+     * mapped coefficient directly, retaining the scaled pivot contract. */
+    if (dim == 1 && sn->n_child == 0 && sn->sc_cnt == 1)
+    {
+        _uint_t q = sn->sc_off;
+        double pivot = ax[p->b_mp[q]];
+        if (p->b_scale)
+            pivot *= p->b_scale[q];
+        if (pivot == 0.0 || hyperlu_is_bad_double(pivot))
+        {
+            *sing_row = ctx->row_perm[sn->s0];
+            return pivot == 0.0 ? HYPERLU_ERR_NUM_SINGULAR : HYPERLU_ERR_ABNORMAL_VAL;
+        }
+        ctx->diag_inv[sn->s0] = 1.0 / pivot;
+        sn->u_data[0] = pivot;
+        sn->l_data[0] = pivot;
+        return HYPERLU_OK;
+    }
+
+    rmfe_scatter_and_assemble(p, sn, F, ax, stack);
     for (k0 = 0; k0 < bs; k0 += PB)
     {
         _uint_t k1 = k0 + PB;
@@ -1497,64 +1517,25 @@ static int rmfe_factor_front_serial(
     return HYPERLU_OK;
 }
 
-static int rmfe_run_subtree(
-    HyperLUContext *ctx, HyperluRMFEPlan *p, _uint_t s, int tid,
-    const double *ax, size_t cb_top,
-    int check_stab, _uint_t *sing_row)
+/* C10-018. The solve plan already has exact child-before-parent order.
+ * A parent consumes every child before publishing to the same stack slice.
+ * Offsets are relative to the executing worker, so stealing is safe. */
+static int rmfe_run_subtree(HyperLUContext *ctx, HyperluRMFEPlan *p, _uint_t task, int tid,
+                            const double *ax, int check_stab, _uint_t *sing_row)
 {
-    const HyperluRMFESN *sn = &p->sns[s];
-    double *child_cbs_local[128];
-    double **child_cbs = child_cbs_local;
-    size_t child_offs_local[128];
-    size_t *child_offs = child_offs_local;
-    _uint_t nc = sn->n_child, ci;
-    size_t cur_top = cb_top;
-
-    if (nc > 128)
+    double *stack = p->cb_stacks[tid];
+    for (_uint_t i = p->sub_sn_off[task]; i < p->sub_sn_off[task + 1]; ++i)
     {
-        child_cbs = (double **)malloc((size_t)nc * sizeof(double *));
-        child_offs = (size_t *)malloc((size_t)nc * sizeof(size_t));
-        if (!child_cbs || !child_offs) { free(child_cbs); free(child_offs); return HYPERLU_ERR_OOM; }
+        const HyperluRMFESN *sn = &p->sns[p->sub_sns[i]];
+        double *out = sn->spine_cb;
+        if (!out && sn->m && sn->parent != HYPERLU_EMPTY)
+            out = stack + sn->cb_offset;
+        int rc = rmfe_factor_front_serial(ctx, p, sn, p->front_bufs[tid], ax, stack, out, check_stab,
+                                          sing_row);
+        if (rc != HYPERLU_OK)
+            return rc;
     }
-    for (ci = 0; ci < nc; ++ci)
-    {
-        _uint_t c = p->children[sn->ch_off + ci];
-        int ret = rmfe_run_subtree(ctx, p, c, tid, ax, cur_top, check_stab, sing_row);
-        if (ret != HYPERLU_OK)
-        {
-            if (child_cbs != child_cbs_local) { free(child_cbs); free(child_offs); }
-            return ret;
-        }
-        child_offs[ci] = cur_top;
-        if (p->sns[c].m > 0 && !p->sns[c].spine_cb)
-            cur_top += (size_t)p->sns[c].m * (size_t)p->sns[c].cb_ld;
-    }
-    {
-        size_t f_need = (size_t)(sn->bs + sn->m) * (size_t)sn->f_ld;
-        size_t cb_sz  = (sn->m > 0 && sn->parent != HYPERLU_EMPTY && !sn->spine_cb)
-                      ? ((size_t)sn->m * (size_t)sn->cb_ld) : 0;
-        double *cb_dst = NULL;
-        int ret;
-        if (rmfe_ensure_worker(p, tid, cb_top + cb_sz + 16, f_need) != HYPERLU_OK)
-        {
-            if (child_cbs != child_cbs_local) { free(child_cbs); free(child_offs); }
-            return HYPERLU_ERR_OOM;
-        }
-        for (ci = 0; ci < nc; ++ci)
-        {
-            _uint_t c = p->children[sn->ch_off + ci];
-            const HyperluRMFESN *ch = &p->sns[c];
-            if (ch->m == 0) child_cbs[ci] = NULL;
-            else if (ch->spine_cb) child_cbs[ci] = ch->spine_cb;
-            else child_cbs[ci] = p->cb_stacks[tid] + child_offs[ci];
-        }
-        if (sn->m > 0 && sn->parent != HYPERLU_EMPTY)
-            cb_dst = sn->spine_cb ? sn->spine_cb : (p->cb_stacks[tid] + cb_top);
-
-        ret = rmfe_factor_front_serial(ctx, p, sn, p->front_bufs[tid], ax, child_cbs, cb_dst, check_stab, sing_row);
-        if (child_cbs != child_cbs_local) { free(child_cbs); free(child_offs); }
-        return ret;
-    }
+    return HYPERLU_OK;
 }
 
 static inline int rmfe_barrier(HyperluRMFEPlan *p, int threads)
@@ -1582,7 +1563,7 @@ void hyperlu_mf_worker_real_ext_entry(HyperLUContext *ctx, int tid)
         int ret;
         if (idx >= p->n_subtrees) break;
         if (__atomic_load_n(&p->par_err, __ATOMIC_RELAXED) != HYPERLU_OK) break;
-        ret = rmfe_run_subtree(ctx, p, p->subtrees[idx], tid, ax, 0, check_stab, &sr);
+        ret = rmfe_run_subtree(ctx, p, idx, tid, ax, check_stab, &sr);
         if (ret != HYPERLU_OK)
         {
             int expected = HYPERLU_OK;
@@ -1606,23 +1587,14 @@ void hyperlu_mf_worker_real_ext_entry(HyperLUContext *ctx, int tid)
         int serial_front = dim < 96 || nth <= 1;
         if (tid == 0)
         {
-            double *cc_local[128];
-            double **cc = (sn->n_child <= 128) ? cc_local : (double **)malloc((size_t)sn->n_child * sizeof(double *));
-            if (!cc) __atomic_store_n(&p->par_err, HYPERLU_ERR_OOM, __ATOMIC_RELEASE);
-            else
+            if (serial_front)
             {
-                for (_uint_t ci = 0; ci < sn->n_child; ++ci)
-                    cc[ci] = p->sns[p->children[sn->ch_off + ci]].spine_cb;
-                if (serial_front)
-                {
-                    int ret = rmfe_factor_front_serial(ctx, p, sn, p->spine_M, ax,
-                                                       cc, sn->spine_cb, check_stab, &p->par_sing_row);
-                    if (ret != HYPERLU_OK) __atomic_store_n(&p->par_err, ret, __ATOMIC_RELEASE);
-                }
-                else
-                    rmfe_scatter_and_assemble(p, sn, F, ax, cc);
-                if (cc != cc_local) free(cc);
+                int ret = rmfe_factor_front_serial(ctx, p, sn, F, ax, p->cb_stacks[0],
+                                                   sn->spine_cb, check_stab, &p->par_sing_row);
+                if (ret != HYPERLU_OK) __atomic_store_n(&p->par_err, ret, __ATOMIC_RELEASE);
             }
+            else
+                rmfe_scatter_and_assemble(p, sn, F, ax, p->cb_stacks[0]);
         }
         if (rmfe_barrier(p, nth)) return;
         if (serial_front) continue;
@@ -1695,25 +1667,15 @@ int hyperlu_mf_factor_real_ext_serial(HyperLUContext *ctx, const _double_t *ax)
         return HYPERLU_ERR_OOM;
     for (s = 0; s < p->n_subtrees; ++s)
     {
-        ret = rmfe_run_subtree(ctx, p, p->subtrees[s], 0, ax, 0, check_stab, &sing_row);
+        ret = rmfe_run_subtree(ctx, p, s, 0, ax, check_stab, &sing_row);
         if (ret != HYPERLU_OK) { ctx->stat[18] = (double)sing_row; return ret; }
     }
     for (s = 0; s < p->n_spine; ++s)
     {
         _uint_t sid = p->spine_list[s];
         const HyperluRMFESN *sn = &p->sns[sid];
-        double *cc_local[128];
-        double **cc = (sn->n_child <= 128) ? cc_local : (double **)malloc((size_t)sn->n_child * sizeof(double *));
-        if (!cc) return HYPERLU_ERR_OOM;
-        for (_uint_t ci = 0; ci < sn->n_child; ++ci)
-            cc[ci] = p->sns[p->children[sn->ch_off + ci]].spine_cb;
-        if (rmfe_ensure_worker(p, 0, 16, (size_t)(sn->bs + sn->m) * (size_t)sn->f_ld) != HYPERLU_OK)
-        {
-            if (cc != cc_local) free(cc);
-            return HYPERLU_ERR_OOM;
-        }
-        ret = rmfe_factor_front_serial(ctx, p, sn, p->front_bufs[0], ax, cc, sn->spine_cb, check_stab, &sing_row);
-        if (cc != cc_local) free(cc);
+        ret = rmfe_factor_front_serial(ctx, p, sn, p->front_bufs[0], ax, p->cb_stacks[0],
+                                       sn->spine_cb, check_stab, &sing_row);
         if (ret != HYPERLU_OK) { ctx->stat[18] = (double)sing_row; return ret; }
     }
 

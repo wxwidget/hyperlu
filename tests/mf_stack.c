@@ -91,8 +91,8 @@ static void check_local_replay(void)
     double ax[] = {2, 1, 1, 4, 1, 1, 10};
     _uint_t children[] = {0,1}, roots[] = {0,1}, spine = 2, rel = 0;
     _uint_t perm[] = {0,1,2};
-    HyperluMFScat scatter[] = {{0,0,0},{1,0,1},{2,1,0},
-                               {3,0,0},{4,0,1},{5,1,0},{6,0,0}};
+    HyperluMFScat scatter[] = {{0,0},{1,1},{2,4},
+                               {3,0},{4,1},{5,4},{6,0}};
     HyperluMFSN nodes[3] = {0};
     for (int i=0; i<2; ++i)
         nodes[i] = (HyperluMFSN){.s0=i, .bs=1, .bs_ld=1, .m=1, .m_ld=1,
@@ -142,8 +142,8 @@ static void check_rank_path(void)
     double ax[] = {2, -1, -1, 4, -1, -1, 10};
     _uint_t children[] = {0,1}, roots[] = {0,1}, spine = 2, rel = 0;
     _uint_t perm[] = {0,1,2};
-    HyperluMFScat scatter[] = {{0,0,0},{1,0,1},{2,1,0},
-                               {3,0,0},{4,0,1},{5,1,0},{6,0,0}};
+    HyperluMFScat scatter[] = {{0,0},{1,1},{2,4},
+                               {3,0},{4,1},{5,4},{6,0}};
     HyperluMFSN nodes[3] = {0};
     for (int i=0; i<2; ++i)
         nodes[i] = (HyperluMFSN){.s0=i, .bs=1, .bs_ld=1, .m=1, .m_ld=1,
@@ -387,18 +387,18 @@ static void check_internal_checkpoint(void)
         int base = i*entries;
         for (int j=0; j<36; ++j)
         {
-            scat[base+j]=(HyperluMFScat){base+j,j/6,j%6};
+            scat[base+j]=(HyperluMFScat){base+j,(j/6)*8+j%6};
             if (j%7==0) values[base+j]=2;
         }
-        scat[base+36]=(HyperluMFScat){base+36,0,6};
-        scat[base+37]=(HyperluMFScat){base+37,6,0};
+        scat[base+36]=(HyperluMFScat){base+36,6};
+        scat[base+37]=(HyperluMFScat){base+37,48};
         values[base+36]=values[base+37]=1;
         nodes[i]=(HyperluMFSN){.s0=6*i,.bs=6,.bs_ld=6,.m=1,.m_ld=1,
             .D=d+36*i,.U=u+6*i,.L=l+6*i,.rel=&rel,.scats=scat+base,
             .nscat=entries,.parent=2,.self_flops=100+i,.cb_offset=i};
     }
     values[nnz-1]=10;
-    scat[nnz-1]=(HyperluMFScat){nnz-1,0,0};
+    scat[nnz-1]=(HyperluMFScat){nnz-1,0};
     nodes[2]=(HyperluMFSN){.s0=12,.bs=1,.bs_ld=1,.D=d+72,.nchild=2,
         .parent=HYPERLU_EMPTY,.scats=scat+nnz-1,.nscat=1};
     HyperluMFPlan p={.nsn=3,.sns=nodes,.children=children,.subtrees=&root,.n_subtrees=1};
@@ -460,7 +460,7 @@ int main(void)
     _uint_t children[leaves], rel = 0, singular = 0, perm[leaves+1];
     double diag[leaves+1], d[leaves+1], l[leaves+1], u[leaves+1];
     double stack[leaves], front[8], output = 0;
-    HyperluMFScat scatter[] = {{0,0,0}, {1,0,1}, {1,1,0}};
+    HyperluMFScat scatter[] = {{0,0}, {1,1}, {1,4}};
     double values[] = {1, 1, 100};
     HyperLUContext ctx = {.diag_inv=diag, .row_perm=perm};
     HyperluMFPlan plan = {.sns=nodes, .children=children};
@@ -473,7 +473,7 @@ int main(void)
         nodes[i] = (HyperluMFSN){.s0=i, .bs=1, .bs_ld=1, .m=1, .m_ld=1,
             .rel=&rel, .scats=scatter, .nscat=3, .D=d+i, .U=u+i, .L=l+i};
     }
-    HyperluMFScat root_scatter[] = {{2,0,0}, {1,0,1}, {1,1,0}};
+    HyperluMFScat root_scatter[] = {{2,0}, {1,1}, {1,4}};
     nodes[leaves].scats = root_scatter;
     nodes[leaves].nchild = leaves;
     nodes[leaves].spine_cb = &output;

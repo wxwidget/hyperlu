@@ -4,17 +4,19 @@
 
 **HyperLU is an open-source sparse LU solver for large circuit simulations.** Use it for DC operating points, transient analysis and nonsymmetric systems whose coefficients change at fixed sparsity. It accepts real and complex CSR or CSC matrices with 32-bit or 64-bit indices. The MIT-licensed C core builds without external solver libraries.
 
-**Single-thread circuit results.** On [six SuiteSparse matrices](docs/experiments/C10-017/README.md) with 105,676 to 3,523,317 unknowns, HyperLU ran **2.755×** as fast as CKTSO and **2.068×** as fast as KLU for a first solve plus ten full coefficient updates. This comparison used one trial. KLU won four of five valid first solves.
+**Ten real circuit matrices, one thread, one trial each.** For a first solve and ten full coefficient updates, HyperLU ran **2.598×** as fast as CKTSO and **1.866×** as fast as KLU on common successes. KLU led on first-solve time overall. [Experiment and reproduction](docs/experiments/C10-018/README.md)
 
 | Baseline | Solved | First solve | Ten updates | Complete |
 |---|---:|---:|---:|---:|
-| HyperLU | 6/6 | 1.000× | 1.000× | 1.000× |
-| CKTSO | 6/6 | 3.371× | 1.728× | 2.755× |
-| KLU | 5/6 | 0.622× | 3.776× | 2.068× |
+| HyperLU | 10/10 | 1.000× | 1.000× | 1.000× |
+| CKTSO | 10/10 | 2.957× | 1.799× | 2.598× |
+| KLU | 9/10 | 0.660× | 3.785× | 1.866× |
 
-Ratios are geometric means of baseline time divided by HyperLU time on common successes. Values above 1 favor HyperLU. Every solve must have relative residual below 10⁻⁸. KLU missed the threshold on twotone. [Per-case results and failures](docs/experiments/C10-017/results.md) · [Previous three-trial comparison](docs/experiments/C10-016/README.md)
+Ratios are geometric means of baseline time divided by HyperLU time. Values above 1 favor HyperLU. Every solve must have relative residual below 10⁻⁸. KLU missed this threshold on twotone. [Case timings and failures](docs/experiments/C10-018/results.md) · [Previous six-case benchmark](docs/experiments/C10-017/README.md)
 
-**What changed.** Three paired trials against f8eb115 measured 1.819× for the first solve, 1.002× for updates and 1.445× overall. Four additional circuits measured 1.187× overall. The serial workflow sets `cfg[3] = ORDERING_BEST_SEQUENTIAL` and uses predicted fill and work to skip ordering candidates on large sparse graphs. This may increase fill. Set `cfg[27] = -1` before analysis to disable screening. The library default remains parallel ordering.
+**Why repeated solves benefit.** The solver precomputes where each input coefficient lands in a dense front. Small single-pivot fronts write the updated block directly to its destination. The extended multifrontal engine reuses the triangular solve traversal to avoid recursive scheduling during refactorization. This benefits specific matrix structures. Measure your own first solve and sequence length.
+
+The benchmark selects `cfg[3] = ORDERING_BEST_SEQUENTIAL`. Set `cfg[27] = -1` before analysis to disable the [ordering screen](docs/experiments/C10-017/README.md) if it increases fill. The library default remains parallel ordering.
 
 ## Get your first solution
 
