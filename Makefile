@@ -106,7 +106,8 @@ $(BUILD)/test-mf_stack $(BUILD)/test-mf_stack-i64: hyperlu_mf_real.c
 $(BUILD)/test-correction: benchmarks/correction.h benchmarks/mm_loader.h
 $(BUILD)/test-correction: CFLAGS += -Wno-unused-function
 
-check: $(BUILD)/test-particle $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction $(BUILD)/test-mf_stack
+check: $(BUILD)/test-dfn $(BUILD)/test-particle $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction $(BUILD)/test-mf_stack
+	$(BUILD)/test-dfn
 	$(BUILD)/test-particle
 	$(BUILD)/test-mf_stack
 	$(BUILD)/test-correction
@@ -128,3 +129,7 @@ $(BUILD)/test-%-i64: tests/%.c tests/test_common.h $(BUILD)/libhyperlu_i64.a
 
 docs:
 	doxygen docs/Doxyfile
+
+$(BUILD)/test-dfn: tests/dfn.cpp include/hyperlu_dfn.hpp benchmarks/dfn_full.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) -std=c++20 -Wall -Wextra -O3 $(INC) $< -o $@
