@@ -2,17 +2,17 @@
 
 [English](README.md) · [C API](include/hyperlu.h) · [评测口径](benchmarks/METRICS.md) · [贡献指南](docs/CONTRIBUTING.md)
 
-**面向电路和工程仿真的稀疏直接 LU 求解器。** HyperLU 求解实数、复数和非对称稀疏系统 Ax = b。核心采用 MIT 许可，在 Linux 上可独立构建。
+**HyperLU 是面向大规模电路仿真的开源稀疏 LU 求解器。** 适用于直流工作点、瞬态仿真，以及非零位置固定、系数反复变化的非对称方程组。支持实数和复数、CSR 和 CSC、32 位和 64 位索引。C 核心采用 MIT 许可，构建无需其他求解器。
 
-**等温 DFN 电池仿真。** [C++20 专用牛顿求解器](include/hyperlu_dfn.hpp)与 CKTSO 求解完整耦合雅可比对比，含初始化的 24 步全程几何平均加速 **12.04×**，去掉首步为 **8.25×**。双方均完成 2,376 步，逐步迭代次数一致。9 种网格中 6 种全程超过 10 倍。采用无量纲恒定输运系数算例。[方程、示例和误差审计](docs/experiments/C10-015/README.md) · [逐网格性能](docs/experiments/C10-015/results.md)
+**大规模电路实测。** [六个 SuiteSparse 电路矩阵](docs/experiments/C10-016/README.md)覆盖 10.6 万至 352.3 万阶。单线程、每题三轮，首解加十次全量变系数更新，HyperLU 在共同通过题上相对 CKTSO 为 **2.04×**，相对 KLU 为 **1.19×**。KLU 在五个有效配对上首解均更快。
 
-**电化学颗粒扩散。** 在九种合成电极网格上，排除首解后，[共享颗粒消元](docs/experiments/C10-014/README.md)连续 50 步变系数求解相对 CKTSO 为 **11.73×**（各网格 7.08–20.11×）。计入首解，双方均通过 3,213/3,213 次。专用接口要求相同的颗粒内部结构和系数，适用于简化扩散与交换模型。
+| 对照 | 成功题数 | 首解倍率 | 十次更新倍率 | 全程倍率 |
+|---|---:|---:|---:|---:|
+| HyperLU | 6/6 | 1.00× | 1.00× | 1.00× |
+| CKTSO | 6/6 | 2.08× | 1.68× | 2.04× |
+| KLU | 5/6 | 0.35× | 2.89× | 1.19× |
 
-**单线程首解加十次单点变系数，计入残差检查和按需精化后，HyperLU 通过 51/51，CKTSO 通过 49/51。** 在共同成功的 49 题上，HyperLU 全程几何平均加速 **3.34×**，领先 48 题，其中 3 题达到 10×。未加残差保护的实验配置通过 48/51。每个配置各测一轮。排序策略参考了 blind 超时案例，修订后按回归结果解读。[方法和原始数据](docs/experiments/C10-013/README.md) · [51 题逐题耗时](docs/experiments/C10-013/results.md)
-
-**电路里只有少数器件变化？** 在 Analyze 前设置 `cfg[24] = 1; cfg[26] = 1;`，可试用串行实数多前沿更新。两只模拟电导改变八个矩阵元素，精确匹配时只需传播两个外积。六个开发样本上，相对未合并的 HyperLU，纯重分解为 **4.98×**，加上求解为 **2.47×**（64 MiB 缓存，三轮中位数）。真实浮点差值可能不满足合并条件，请核对残差。
-
-历次实验 · [C10-012](docs/experiments/C10-012/README.md) · [C10-008](docs/experiments/C10-008/README.md) · [C10-009](docs/experiments/C10-009/README.md) · [C10-010](docs/experiments/C10-010/README.md) · [C10-001](docs/experiments/C10-001/README.md) · [C10-003](docs/experiments/C10-003/README.md) · [C10-006](docs/experiments/C10-006/README.md) · [C10-007](docs/experiments/C10-007/README.md) · [C10-002](docs/experiments/C10-002/README.md)
+倍率为对照耗时除以 HyperLU 耗时，超过 1 表示 HyperLU 更快。每次求解相对残差须低于 10⁻⁸。KLU 在 twotone 上未通过。[逐题数据及失败记录](docs/experiments/C10-016/results.md)
 
 ## 跑通第一个方程组
 
@@ -83,6 +83,18 @@ flowchart LR
 测试只需编译器、GNU Make 和 Python 3。HTML 文档另需 Doxygen。CI 定义了通用构建、AVX2/FMA、64 位索引和 sanitizer 检查，并归档生成的 API 文档。[CI workflow](.github/workflows/ci.yml) · [本科生学习手册](docs/README.md)
 
 ## 求解器对比
+
+### 大规模电路对标
+
+准备 SuiteSparse 开发包和已授权的 CKTSO 库，在仓库根目录运行。首次自动下载六个矩阵，默认单线程、三轮，结果写到 build/circuits。KLU 始终单线程。无需基线库即可构建和使用 HyperLU。
+
+```sh
+make -C benchmarks workflow-circuits CKTSO_LIB=/path/to/libcktso.so WORKFLOW_OUT=../build/circuits
+```
+
+[评测口径与参数](benchmarks/METRICS.md#大规模电路工作流) · [单点变化](docs/experiments/C10-013/README.md) · [秩一更新](docs/experiments/C10-012/README.md)
+
+### 其他基准与历史结果
 
 | 对照 | 评测用途 |
 | --- | --- |

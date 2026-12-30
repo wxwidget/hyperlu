@@ -1382,7 +1382,7 @@ int hyperlu_refactorize_real_row(
     const _uint_t * __restrict b_ap = ctx->b_ap;
     const _uint_t * __restrict b_ai = ctx->b_ai;
     const _uint_t * __restrict b_step = ctx->b_step;
-    const size_t  * __restrict b_map = ctx->b_map;
+    const _uint_t * __restrict b_map = ctx->b_map;
     const _int_t  * __restrict row_to_sn = ctx->row_to_sn;
     const HyperluSupernode *sns = ctx->sns;
     _uint_t ls = l_ap[k], le = l_ap[k + 1];
@@ -1846,7 +1846,7 @@ int hyperlu_refactorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
         const _uint_t * __restrict b_ap = ctx->b_ap;
         const _uint_t * __restrict b_ai = ctx->b_ai;
         const _uint_t * __restrict b_step = ctx->b_step;
-        const size_t  * __restrict b_map = ctx->b_map;
+        const _uint_t * __restrict b_map = ctx->b_map;
         const _int_t  * __restrict row_to_sn = ctx->row_to_sn;
         const _double_t * __restrict rscale = ctx->row_scale;
         const _double_t * __restrict cscale = ctx->col_scale;

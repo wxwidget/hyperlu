@@ -87,6 +87,7 @@ static bool run(SSMat *m, bool cktso, int threads, int updates, double perturb,
             if (!correct) for (size_t k = 0; k < count; ++k) x[k] = NAN;
             start = ss_now_sec();
         }
+        double begin = ss_now_sec(), mid = begin;
         int corrections = -1;
         if (attempt && step)
         {
@@ -103,6 +104,7 @@ static bool run(SSMat *m, bool cktso, int threads, int updates, double perturb,
         {
             stage = step && reuse ? "refactor" : "factor";
             rc = numeric(solver, cktso, ax, threads, step && reuse);
+            mid = ss_now_sec();
             if (!rc)
             {
                 stage = "solve";
@@ -111,6 +113,9 @@ static bool run(SSMat *m, bool cktso, int threads, int updates, double perturb,
             }
         }
         double ms = 1000 * (ss_now_sec() - start);
+        if (!correct)
+            printf("PHASE,%d,%.9f,%.9f,%.9f\n", step, 1000 * (begin - start),
+                   1000 * (mid - begin), ms - 1000 * (mid - start));
         if (correct && step) fprintf(stderr, "CORRECTION,%d,%d\n", step, corrections);
         double residual = NAN;
         if (!rc)

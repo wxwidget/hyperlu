@@ -108,7 +108,10 @@ class Model
             prev = k;
         }
     }
-    const Material &material(int a) const { return a < n ? p.negative : p.positive; }
+    const Material &material(int a) const
+    {
+        return a < n ? p.negative : p.positive;
+    }
     Vec initial() const
     {
         Vec x(size);
@@ -140,7 +143,10 @@ class Model
         double f = k * u, b = k / u, j = f * s - b * (1 - s), d = 0.5 * (f * s + b * (1 - s));
         return {j, f + b, {(0.5 * j - p.gamma * d) / l, -d, d}};
     }
-    V3 coupling() const { return {p.transference - 1, -1, 1}; }
+    V3 coupling() const
+    {
+        return {p.transference - 1, -1, 1};
+    }
     // Negative residual for salt, electrolyte charge and solid charge.
     V3 rhs(int i, const Vec &x, const Vec &old, double current, double j) const
     {

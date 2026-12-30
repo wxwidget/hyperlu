@@ -2,17 +2,17 @@
 
 [简体中文](README_zh.md) · [C API](include/hyperlu.h) · [Benchmark protocol](benchmarks/METRICS.md) · [Contribute](docs/CONTRIBUTING.md)
 
-**Direct sparse LU for circuits and engineering simulations.** HyperLU solves real and complex systems Ax = b, including nonsymmetric matrices. The MIT-licensed C core builds on Linux without an external solver library.
+**HyperLU is an open-source sparse LU solver for large circuit simulations.** Use it for DC operating points, transient analysis and nonsymmetric systems whose coefficients change at fixed sparsity. It accepts real and complex CSR or CSC matrices with 32-bit or 64-bit indices. The MIT-licensed C core builds without external solver libraries.
 
-**Isothermal DFN battery simulation.** The [C++20 structured Newton solver](include/hyperlu_dfn.hpp) ran **12.04×** as fast as CKTSO on the full coupled Jacobian over 24 steps including setup, and **8.25×** after excluding step one. Both completed 2,376 steps with matching iteration counts. Six of nine grids exceeded 10× overall. This comparison uses dimensionless constant-transport test cases. [Equations and verification](docs/experiments/C10-015/README.md) · [Timings](docs/experiments/C10-015/results.md)
+**Large circuit results.** [Six SuiteSparse circuit matrices](docs/experiments/C10-016/README.md) span 105,676 to 3,523,317 unknowns. Across three single-thread trials per case, HyperLU ran **2.04×** as fast as CKTSO and **1.19×** as fast as KLU for a first solve plus ten updates to all stored coefficients. KLU won the first solve on all five valid pairs.
 
-**Electrochemical diffusion.** On nine synthetic electrode grids with identical spherical particles, [HyperLU_ParticleSolve](docs/experiments/C10-014/README.md) was **11.73×** as fast as CKTSO for 50 changing-coefficient solves after setup (7.08–20.11× across grids). Both passed 3,213/3,213 solves including initialization. This dedicated API takes structured coefficients and covers a reduced diffusion and exchange model.
+| Baseline | Solved | First solve | Ten updates | Complete |
+|---|---:|---:|---:|---:|
+| HyperLU | 6/6 | 1.00× | 1.00× | 1.00× |
+| CKTSO | 6/6 | 2.08× | 1.68× | 2.04× |
+| KLU | 5/6 | 0.35× | 2.89× | 1.19× |
 
-**One thread, first solve plus ten single-entry updates.** HyperLU with timed residual checks and selective refinement completed **51/51** cases. CKTSO completed **49/51**. On those 49 common successes, HyperLU was **3.34×** as fast overall (geometric mean), winning 48 and reaching 10× on three. The experimental configuration without the residual guard passed 48/51. This was a single run per configuration. The ordering screen was revised after a blind timeout, so these results measure regression performance. [Method and raw data](docs/experiments/C10-013/README.md) · [All 51 cases](docs/experiments/C10-013/results.md)
-
-**Changing a few circuit elements?** Before Analyze, set `cfg[24] = 1; cfg[26] = 1;` for experimental serial real multifrontal updates. Two simulated conductance changes can touch eight entries but require just two outer products. On six development matrices this accelerated refactorization by **4.98×** and refactorization plus solve by **2.47×** against ungrouped HyperLU (median of three runs with a 64 MiB cache). Exact floating-point differences matter. Check residuals.
-
-Earlier studies · [C10-012](docs/experiments/C10-012/README.md) · [C10-008](docs/experiments/C10-008/README.md) · [C10-009](docs/experiments/C10-009/README.md) · [C10-010](docs/experiments/C10-010/README.md) · [C10-001](docs/experiments/C10-001/README.md) · [C10-003](docs/experiments/C10-003/README.md) · [C10-006](docs/experiments/C10-006/README.md) · [C10-007](docs/experiments/C10-007/README.md) · [C10-002](docs/experiments/C10-002/README.md)
+Ratios are baseline time divided by HyperLU time on common successes. Values above 1 favor HyperLU. Every solve must have relative residual below 10⁻⁸. KLU missed the threshold on twotone. [Case timings and failures](docs/experiments/C10-016/results.md)
 
 ## Get your first solution
 
@@ -83,6 +83,18 @@ Fill-in means new entries created in L and U. It adds arithmetic and memory traf
 The checks need GNU Make, a compiler and Python 3. Generating HTML also needs Doxygen. CI defines portable, AVX2/FMA, 64-bit-index and sanitizer jobs, and uploads generated API documentation. [CI workflow](.github/workflows/ci.yml) · [Worked examples and experiment guide](docs/README.md)
 
 ## Compare solvers
+
+### Large circuit workflow
+
+Install the SuiteSparse development package and supply a licensed CKTSO shared library. Run from the repository root. The workflow downloads six matrices, runs three single-thread trials and writes results to build/circuits. KLU always uses one thread. HyperLU itself requires neither baseline.
+
+```sh
+make -C benchmarks workflow-circuits CKTSO_LIB=/path/to/libcktso.so WORKFLOW_OUT=../build/circuits
+```
+
+[Protocol and flags](benchmarks/METRICS.md#大规模电路工作流) · [Single-entry changes](docs/experiments/C10-013/README.md) · [Rank-one updates](docs/experiments/C10-012/README.md)
+
+### Other benchmarks and previous results
 
 | Baseline | Role in the workflow |
 | --- | --- |

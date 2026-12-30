@@ -75,11 +75,12 @@ int hyperlu_build_csc_to_csr_map(
 int hyperlu_build_reordered_b(HyperLUContext *ctx)
 {
     _uint_t n = ctx->n, k;
-    size_t p, pos = 0, fpos = 0;
+    _uint_t p;
+    size_t pos = 0, fpos = 0;
 
     hyperlu_free(ctx, ctx->b_ap, ((size_t)n + 1) * sizeof(_uint_t));
     hyperlu_free(ctx, ctx->b_ai, (ctx->nnz ? ctx->nnz : 1) * sizeof(_uint_t));
-    hyperlu_free(ctx, ctx->b_map, (ctx->nnz ? ctx->nnz : 1) * sizeof(size_t));
+    hyperlu_free(ctx, ctx->b_map, (ctx->nnz ? ctx->nnz : 1) * sizeof(*ctx->b_map));
 
     free(ctx->btf_f_ap);   ctx->btf_f_ap = NULL;
     free(ctx->btf_f_ai);   ctx->btf_f_ai = NULL;
@@ -91,7 +92,7 @@ int hyperlu_build_reordered_b(HyperLUContext *ctx)
 
     ctx->b_ap  = (_uint_t *)hyperlu_malloc(ctx, ((size_t)n + 1) * sizeof(_uint_t));
     ctx->b_ai  = (_uint_t *)hyperlu_malloc(ctx, (ctx->nnz ? ctx->nnz : 1) * sizeof(_uint_t));
-    ctx->b_map = (size_t *)hyperlu_malloc(ctx, (ctx->nnz ? ctx->nnz : 1) * sizeof(size_t));
+    ctx->b_map = (_uint_t *)hyperlu_malloc(ctx, (ctx->nnz ? ctx->nnz : 1) * sizeof(*ctx->b_map));
     if (!ctx->b_ap || !ctx->b_ai || !ctx->b_map) return HYPERLU_ERR_OOM;
 
     if (ctx->btf_active && ctx->btf_blk_of)
@@ -115,7 +116,7 @@ int hyperlu_build_reordered_b(HyperLUContext *ctx)
             ctx->btf_f_ap   = (_uint_t *)malloc(((size_t)n + 1) * sizeof(_uint_t));
             ctx->btf_f_ai   = (_uint_t *)malloc(f_cnt * sizeof(_uint_t));
             ctx->btf_f_step = (_uint_t *)malloc(f_cnt * sizeof(_uint_t));
-            ctx->btf_f_map  = (size_t *)malloc(f_cnt * sizeof(size_t));
+            ctx->btf_f_map  = (_uint_t *)malloc(f_cnt * sizeof(*ctx->btf_f_map));
             ctx->btf_f_ax   = (_double_t *)calloc(f_cnt * esz, sizeof(_double_t));
             if (!ctx->btf_f_ap || !ctx->btf_f_ai || !ctx->btf_f_step || !ctx->btf_f_map || !ctx->btf_f_ax)
                 return HYPERLU_ERR_OOM;

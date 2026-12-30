@@ -138,3 +138,18 @@ make -C benchmarks workflow-solve BENCH_ARGS='--lists data/dev.list data/heldout
 ### 同一驱动比较两种更新算法
 
 传入 `--update-mode correct --reference-driver PATH` 时，默认 reference 按直接 LU 运行。如需对比两个都支持预测修正的 HyperLU 版本，增加 `--compare-corrections`。此开关只影响 reference，CKTSO 仍走 refactor。详见[系统报告和脚本](../docs/experiments/C10-001/README.md)。全量主测用同一个二进制作为 driver 和 reference-driver，未加该开关，分别得到预测修正和直接 LU。两项独立实验加开关，直接比较预测修正版本。
+
+### 大规模电路工作流
+
+安装 SuiteSparse 的开发头文件与 KLU 库，准备 CKTSO 动态库和对应授权文件。在仓库根目录执行以下命令。首次运行会下载约 140 MB 压缩包，解压后的矩阵约 800 MiB。也可事先运行 `python3 benchmarks/download_suitesparse.py --split circuits`。原有 `--split all` 保持 51 题。
+
+```sh
+make -j4 build/libhyperlu.a
+make -C benchmarks workflow-circuits CKTSO_LIB=/absolute/path/libcktso.so \
+    WORKFLOW_OUT=../build/circuits BENCH_ARGS='--threads 1 --trials 3 --updates 10'
+```
+
+- 清单包含 hcircuit、twotone、scircuit、transient、ASIC_680k 和 circuit5M_dc。覆盖从十万阶到三百五十万阶的电路矩阵。每个求解器每题每轮独立启动，默认超时 300 秒，含读取文件的墙钟时间。首解与更新计时均不含文件解析和输入格式准备。
+- CKTSO 和 HyperLU 使用相同的 CSR，KLU 预先转换为 CSC。KLU 按原始 CSR 位置计算每步扰动，再散射到 CSC，复数的实部和虚部同步变化。KLU 的原地求解需要复制右端项，复制计入求解。三方用同一份当前 CSR 验算。
+- 使用 `BENCH_ARGS='--threads 1 2 4'` 可以测试不同线程数。KLU 每轮仅运行一次单线程，对比表显式记录 baseline_threads。已有清单可在 `workflow-solve` 中添加 `--klu-driver ../build/bench_klu_workflow`，先执行 `make -C benchmarks ../build/bench_klu_workflow`。非系统安装路径可传入 KLU_CPPFLAGS 和 KLU_LIBS。
+- 直接分解模式另存 phases.csv。第 0 步 setup_ms 包含创建、线程准备和分析，numeric_ms 是首次分解，solve_ms 是求解。后续 numeric_ms 为重分解或重新分解，setup_ms 仅剩计时边界开销。按相同键关联 steps.csv 的状态和残差，只统计成功步骤。老版本驱动没有阶段记录。预测修正模式下 KLU 和 CKTSO 均使用直接重分解。

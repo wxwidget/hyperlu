@@ -27,3 +27,11 @@
 公开入口的注释放在 include/hyperlu.h，用 Doxygen 的 @param 标明输入输出与可空指针，用 @return 说明成功与错误，用 @note 说明对象寿命、缓冲区别名和调用顺序。运行 `make docs`，检查生成的 API 页面。不要在公共头文件和实现文件中分别维护两份不同的契约。
 
 性能工作使用标准工作负载入口，保留各线程数的成功率与失败明细，并提交同输入、同口径的配对证据。[标准评测](../benchmarks/METRICS.md#标准工作负载评测)
+
+## 主线和代码风格
+
+优先解决 CKTSO 和 KLU 面向的电路仿真、直流工作点、瞬态分析和一般非对称稀疏系统。新增算法优先走现有 CSR/CSC、Analyze、Factorize、ReFactorize 和 Solve 调用链。专用模型单独维护，相关计时不计入通用求解器的性能结论。
+
+C 核心沿用 GNU C11，公共入口以 HyperLU_ 开头，内部函数使用 hyperlu_ 或文件内静态函数。C、C++ 共用根目录的 .clang-format，四空格缩进，花括号独占一行，不改变头文件顺序。新模块运行 `clang-format -i 文件名`，纳入 Makefile 的 STYLE_FILES 后用 `make check-format` 检查。本次使用 clang-format 23.1.8。旧内核仅对修改段落格式化，避免整文件排版掩盖数值变化。
+
+大规模电路对照使用 [workflow-circuits](../benchmarks/METRICS.md#大规模电路工作流)，KLU 固定单线程。分别检查首解、十次变系数重分解加求解、完整耗时及逐步残差。报告有效配对之外的失败情况。

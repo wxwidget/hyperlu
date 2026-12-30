@@ -7,6 +7,7 @@ Download the 3-split SuiteSparse Matrix Collection benchmark (51 matrices total)
 
 Covers 5 domains (Circuit, Power_Grid, PDE_FEM, CFD_Unsym, Complex_EM)
 and 3 difficulty levels (Easy, Medium, Hard).
+Use --split circuits for a separate six-matrix large circuit workload.
 """
 
 import argparse
@@ -15,6 +16,7 @@ import os
 import shutil
 import subprocess
 import tarfile
+import tempfile
 
 SUITE = [
     # DEV (21 matrices)
@@ -74,6 +76,17 @@ SUITE = [
 ]
 
 
+# Separate from the frozen 51-case collection, including --split all.
+LARGE_CIRCUITS = [
+    ("circuits", "Circuit", "Hard", 0, group, name)
+    for group, name in (
+        ("Hamm", "hcircuit"), ("ATandT", "twotone"), ("Hamm", "scircuit"),
+        ("Freescale", "transient"), ("Sandia", "ASIC_680k"),
+        ("Freescale", "circuit5M_dc"),
+    )
+]
+
+
 def download_one(item, data_dir):
     split, cat, diff, is_c, grp, name = item
     split_dir = os.path.join(data_dir, split)
@@ -94,21 +107,27 @@ def download_one(item, data_dir):
                 break
         if target is None:
             raise RuntimeError(f"No {name}.mtx in {tgz}")
-        with tf.extractfile(target) as src, open(out_mtx, "wb") as dst:
-            shutil.copyfileobj(src, dst)
+        # A full disk or interrupted extraction must not create a cache hit.
+        with tempfile.TemporaryDirectory(dir=split_dir) as temp:
+            partial = os.path.join(temp, "matrix.mtx")
+            with tf.extractfile(target) as src, open(partial, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.replace(partial, out_mtx)
     os.remove(tgz)
     return (split, f"{name} {cat} {diff} {is_c} {out_mtx}\n")
 
 
 def main():
     ap = argparse.ArgumentParser(description="Download SuiteSparse benchmark matrices")
-    ap.add_argument("--split", choices=["dev", "heldout", "blind", "all"], default="all")
+    ap.add_argument("--split", choices=["dev", "heldout", "blind", "all", "circuits"], default="all")
     ap.add_argument("--data-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
     ap.add_argument("--workers", type=int, default=6)
     args = ap.parse_args()
 
     os.makedirs(args.data_dir, exist_ok=True)
     items = [x for x in SUITE if args.split == "all" or x[0] == args.split]
+    if args.split == "circuits":
+        items = LARGE_CIRCUITS
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
         results = list(ex.map(lambda it: download_one(it, args.data_dir), items))
 

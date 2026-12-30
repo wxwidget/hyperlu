@@ -271,7 +271,9 @@ typedef struct HyperLUContext
     /* Reordered pattern of B (for fast scatter & symmetric analysis) */
     _uint_t *b_ai;          /* length nnz, stores INITIAL col step or original col */
     _uint_t *b_ap;          /* length n+1, row k corresponds to original row row_perm[k] */
-    size_t  *b_map;         /* maps b position -> CSR position in a_ax (if CSC converted, a_ax is CSR) */
+    /* Both scatter maps store entry indices bounded by a_ap[n], never byte
+     * offsets. Complex paths widen the index before doubling it. */
+    _uint_t *b_map;         /* reordered entry -> original CSR slot */
     _uint_t *b_step;        /* length nnz, precomputed col_to_step[b_ai[p]] for zero-indirection ReFactorize */
 
     /* Dependency graph / Etree / Level sets for parallel scheduling */
@@ -427,7 +429,7 @@ typedef struct HyperLUContext
     _uint_t   *btf_f_ap;         /* length n + 1: CSR of off-diagonal cross-block entries F */
     _uint_t   *btf_f_ai;         /* length btf_f_nnz: original col index c */
     _uint_t   *btf_f_step;       /* length btf_f_nnz: step index col_to_step[c] */
-    size_t    *btf_f_map;        /* length btf_f_nnz: index into CSR ax */
+    _uint_t   *btf_f_map;        /* length btf_f_nnz: index into CSR ax */
     _double_t *btf_f_ax;         /* length btf_f_nnz * (is_complex ? 2 : 1): scaled values */
     size_t     btf_f_nnz;
 

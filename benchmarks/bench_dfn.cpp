@@ -21,9 +21,18 @@ template <class T> struct Trace
     T callback;
     double &us;
     Clock::time_point start{};
-    void begin() { start = Clock::now(); }
-    void end() { us += elapsed(start); }
-    void operator()(int it, const Vec &x, const Vec &d, const Vec &b) { callback(it, x, d, b); }
+    void begin()
+    {
+        start = Clock::now();
+    }
+    void end()
+    {
+        us += elapsed(start);
+    }
+    void operator()(int it, const Vec &x, const Vec &d, const Vec &b)
+    {
+        callback(it, x, d, b);
+    }
 };
 struct Reference
 {
@@ -36,7 +45,10 @@ struct Reference
     {
         check(c_create(&h, nullptr, nullptr));
     }
-    ~Reference() { c_destroy(h); }
+    ~Reference()
+    {
+        c_destroy(h);
+    }
     int advance(Vec &state, double current, double *peak = nullptr, double *linear = nullptr)
     {
         x = state;

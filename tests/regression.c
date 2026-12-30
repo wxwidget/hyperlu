@@ -119,8 +119,46 @@ static void serial_order_probe(void)
     CHECK(HyperLU_Free(solver) == 0);
 }
 
+/* A lower triangular chain has one SCC per row. Updating the complex
+ * off-block entries exercises the CSR slot map as well as the diagonal. */
+static void complex_block_updates(void)
+{
+    const _uint_t ap[] = {0, 1, 3, 5}, ai[] = {0, 0, 1, 1, 2};
+    const double expected[] = {1, -1, 2, 1, -1, 2};
+    IHyperLU solver = NULL;
+    CHECK(HyperLU_Initialize(&solver, NULL, NULL, NULL) == 0);
+    for (int step = 0; step < 4; ++step)
+    {
+        double ax[] = {4, 1, 1, -step, 5, 0, step, 1, 6, -1};
+        double rhs[6] = {0};
+        for (int i = 0; i < 3; ++i)
+        {
+            for (_uint_t p = ap[i]; p < ap[i + 1]; ++p)
+            {
+                const double *v = expected + 2 * ai[p];
+                rhs[2 * i] += ax[2 * p] * v[0] - ax[2 * p + 1] * v[1];
+                rhs[2 * i + 1] += ax[2 * p] * v[1] + ax[2 * p + 1] * v[0];
+            }
+        }
+        if (!step)
+        {
+            CHECK(HyperLU_Analyze(solver, 3, ax, ai, ap, MATRIX_ROW_COMPLEX,
+                                  NULL, NULL, NULL, NULL) == 0);
+            CHECK(HyperLU_Factorize(solver, ax, 1) == 0);
+        }
+        else
+        {
+            CHECK(HyperLU_ReFactorize(solver, ax, 1) == 0);
+        }
+        CHECK(HyperLU_Solve(solver, rhs, NULL) == 0);
+        check_vector(rhs, expected, 6);
+    }
+    CHECK(HyperLU_Free(solver) == 0);
+}
+
 int main(void)
 {
+    complex_block_updates();
     serial_order_probe();
     changed_values_and_pattern(1);
     changed_values_and_pattern(2);

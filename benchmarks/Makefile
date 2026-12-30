@@ -117,3 +117,21 @@ workflow-solve: $(WORKFLOW_DRIVER)
 $(WORKFLOW_DRIVER): bench_solver_workflow.c correction.h mm_loader.h cktso_loader.h $(LIB_DIR)/build/libhyperlu.a
 	@mkdir -p $(dir $@)
 	$(CC) -O3 -I$(INC_DIR) $< $(LIB_DIR)/build/libhyperlu.a -o $@ -pthread -ldl -lm
+
+KLU_DRIVER ?= ../build/bench_klu_workflow
+KLU_LIBS ?= -lklu -lamd -lcolamd -lbtf -lsuitesparseconfig
+.PHONY: workflow-circuits
+workflow-circuits: $(WORKFLOW_DRIVER) $(KLU_DRIVER)
+	@test -n "$(CKTSO_LIB)" || (echo "Set CKTSO_LIB to the licensed shared library"; exit 2)
+	@test -f "$(DATA_DIR)/circuits.list" || python3 download_suitesparse.py --split circuits --data-dir "$(DATA_DIR)"
+	python3 solver_workflow.py --driver "$(WORKFLOW_DRIVER)" --klu-driver "$(KLU_DRIVER)" \
+	    --cktso-lib "$(CKTSO_LIB)" --lists "$(DATA_DIR)/circuits.list" --threads 1 --trials 3 \
+	    --updates 10 --timeout 300 --out "$(WORKFLOW_OUT)" $(BENCH_ARGS)
+
+$(KLU_DRIVER): bench_klu_workflow.c mm_loader.h
+	@mkdir -p $(dir $@)
+	$(CC) -O3 $(KLU_CPPFLAGS) $< -o $@ $(KLU_LIBS) -lm
+
+.PHONY: check-klu
+check-klu: $(KLU_DRIVER)
+	KLU_DRIVER="$(abspath $(KLU_DRIVER))" python3 ../tests/test_klu_worker.py

@@ -6,6 +6,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdint.h>
+#include <limits.h>
 #include <math.h>
 
 typedef struct SSMat {
@@ -64,11 +65,19 @@ static int ss_load_mtx(const char *path, const char *name, const char *cat, cons
         fclose(fp);
         return -3;
     }
-    size_t cap = nz * (sym_mode ? 2 : 1) + 1;
+    /* The shared benchmark ABI uses signed 32-bit CSR positions. Avoid
+     * wrapping the triplet allocation on a malformed large matrix. */
+    size_t expansion = sym_mode ? 2 : 1;
+    if (nz > INT_MAX || nz > (SIZE_MAX / sizeof(MMTrip) - 1) / expansion)
+    {
+        fclose(fp);
+        return -4;
+    }
+    size_t cap = nz * expansion + 1;
     MMTrip *tr = (MMTrip *)malloc(cap * sizeof(MMTrip));
     if (!tr) { fclose(fp); return -4; }
-    size_t k = 0;
-    for (size_t i = 0; i < nz; ++i) {
+    size_t k = 0, loaded = 0;
+    for (; loaded < nz; ++loaded) {
         int r = 0, c = 0;
         double vr = 1.0, vi = 0.0;
         if (is_cplx) {
@@ -79,8 +88,8 @@ static int ss_load_mtx(const char *path, const char *name, const char *cat, cons
         } else {
             if (fscanf(fp, "%d %d %lf", &r, &c, &vr) != 3) break;
         }
+        if (r < 1 || r > rows || c < 1 || c > cols) break;
         r--; c--;
-        if (r < 0 || r >= rows || c < 0 || c >= cols) continue;
         tr[k].r = r; tr[k].c = c; tr[k].vr = vr; tr[k].vi = vi; k++;
         if (sym_mode && r != c) {
             tr[k].r = c; tr[k].c = r;
@@ -91,6 +100,12 @@ static int ss_load_mtx(const char *path, const char *name, const char *cat, cons
         }
     }
     fclose(fp);
+    if (loaded != nz)
+    {
+        fprintf(stderr, "Invalid or truncated input at entry %zu in %s\n", loaded + 1, path);
+        free(tr);
+        return -3;
+    }
     /* Sort by (r, c) and merge duplicates */
     qsort(tr, k, sizeof(MMTrip), mmtrip_cmp);
     size_t u = 0;
@@ -108,6 +123,11 @@ static int ss_load_mtx(const char *path, const char *name, const char *cat, cons
         if (tr[i].vr != 0.0 || tr[i].vi != 0.0) tr[nnz++] = tr[i];
     }
 
+    if (nnz > INT_MAX)
+    {
+        free(tr);
+        return -4;
+    }
     memset(m, 0, sizeof(*m));
     strncpy(m->name, name, sizeof(m->name) - 1);
     strncpy(m->cat, cat, sizeof(m->cat) - 1);
@@ -116,6 +136,12 @@ static int ss_load_mtx(const char *path, const char *name, const char *cat, cons
     m->ap = (int *)calloc((size_t)rows + 1, sizeof(int));
     m->ai = (int *)malloc((nnz ? nnz : 1) * sizeof(int));
     m->ax = (double *)malloc((nnz ? nnz : 1) * (is_cplx ? 2 : 1) * sizeof(double));
+    if (!m->ap || !m->ai || !m->ax)
+    {
+        free(tr);
+        ss_free_mat(m);
+        return -4;
+    }
     for (size_t i = 0; i < nnz; ++i) m->ap[tr[i].r + 1]++;
     for (int r = 0; r < rows; ++r) m->ap[r + 1] += m->ap[r];
     for (size_t i = 0; i < nnz; ++i) {

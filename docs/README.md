@@ -73,3 +73,9 @@ python3 docs/experiments/H1-001/replay.py
 ### 从实际记录判断预条件器是否值得复用
 
 在[H1-007](experiments/H1-007/README.md) 中分别运行直接法与只求解数据的 replay.py。用 solution/stderr.log 找到第一次修正失败的矩阵。对照 solution/steps.csv，把步骤 1 与步骤 2 的用时比较，再检查后续直接重分解是否摊薄了首步回退成本。思考为什么即使残差合格，也不能用旧因子的行列式代替新矩阵的行列式。
+
+## 电路实践 · 先区分首解和后续重分解
+
+查看[大规模电路实验](experiments/C10-016/README.md)。从 steps.csv 找到同一矩阵、求解器和轮次的第 0 步，它包含首次准备、数值分解与求解。把第 1 至第 10 步相加，得到结构复用成本。再用 phases.csv 区分数值分解与三角求解。某个求解器首解快，未必连续更新也快。先数完整通过的题，再在共同通过的题上比较时间。练习时可选择 hcircuit 和 transient，估算多少次更新才会抵消首解差距。
+
+专用模型的历史实验独立保留在[颗粒扩散](experiments/C10-014/README.md)和[等温 DFN](experiments/C10-015/README.md)。这些接口依赖额外的物理结构，不参与通用稀疏 LU 对比。

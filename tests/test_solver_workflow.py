@@ -52,6 +52,26 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(row["baseline"], "reference")
                 self.assertEqual(float(row["speedup"]), 2.0)
 
+    def test_serial_klu_is_paired_once_with_each_thread_count(self):
+        case = ("circuits", "toy")
+        times = {("hyperlu", 2): 4, ("hyperlu", 4): 2, ("klu", 1): 8}
+        records = {(case, solver, thread, 0): {"first": value}
+                   for (solver, thread), value in times.items()}
+        coverage, ratios = summarize(records, [case], ["hyperlu", "klu"], [2, 4], 1, 0)
+        self.assertEqual([r["threads"] for r in coverage
+                          if r["solver"] == "klu" and r["split"] == "all"], [1])
+        self.assertEqual([(r["baseline_threads"], r["threads"], r["speedup"]) for r in ratios
+                          if r["baseline"] == "klu" and r["split"] == "all"],
+                         [(1, 2, 2), (1, 4, 4)])
+
+    def test_phase_output_and_legacy_worker(self):
+        for extra in ("", 'print("PHASE,0,1,2,3");'):
+            cmd = [sys.executable, "-c", extra + 'print("STEP,0,6,0,ok,0")']
+            phases = []
+            row, _, _ = run_worker(cmd, None, 5, 0, 1e-8, phases)
+            self.assertEqual(row["status"], "ok")
+            self.assertEqual(phases, [(0, 1, 2, 3)] if extra else [])
+
     def test_timeout_preserves_first_solution(self):
         command = [sys.executable, "-c",
                    'import time; print("STEP,0,2,1e-15,ok,0", flush=True); time.sleep(10)']

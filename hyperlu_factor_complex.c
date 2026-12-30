@@ -1360,7 +1360,7 @@ int hyperlu_refactorize_complex_row(
     const _uint_t * __restrict col_to_step = ctx->col_to_step;
     const _uint_t * __restrict b_ap = ctx->b_ap;
     const _uint_t * __restrict b_ai = ctx->b_ai;
-    const size_t  * __restrict b_map = ctx->b_map;
+    const _uint_t * __restrict b_map = ctx->b_map;
     const _int_t  * __restrict row_to_sn = ctx->row_to_sn;
     const HyperluSupernode *sns = ctx->sns;
     _uint_t ls = l_ap[k], le = l_ap[k + 1];

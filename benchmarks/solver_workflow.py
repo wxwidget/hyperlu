@@ -43,7 +43,7 @@ def read_cases(paths):
     return cases
 
 
-def run_worker(command, cwd, timeout, updates, tolerance):
+def run_worker(command, cwd, timeout, updates, tolerance, phases=None):
     try:
         result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         stdout, stderr = result.stdout, result.stderr
@@ -54,6 +54,14 @@ def run_worker(command, cwd, timeout, updates, tolerance):
         exit_status = "timeout"
     steps = []
     for line in stdout.splitlines():
+        if phases is not None and line.startswith("PHASE,"):
+            try:
+                _, step, setup, numeric, solve = line.split(",")
+                durations = tuple(map(float, (setup, numeric, solve)))
+                if int(step) == len(phases) and all(0 <= x < float("inf") for x in durations):
+                    phases.append((int(step), *durations))
+            except ValueError:
+                pass
         if not line.startswith("STEP,"):
             continue
         try:
@@ -92,22 +100,25 @@ def summarize(records, cases, solvers, threads, trials, updates):
         groups.setdefault(key[0], []).append(key)
     coverage, comparisons = [], []
 
+    def counts(solver):
+        return [1] if solver == "klu" else threads
+
     def times(case, solver, thread, mode):
         return [records[case, solver, thread, i][mode] for i in range(trials)]
 
     for split, matrices in groups.items():
         for mode in modes:
             for solver in solvers:
-                for thread in threads:
+                for thread in counts(solver):
                     valid = sum(all(x is not None for x in times(case, solver, thread, mode))
                                 for case in matrices)
                     coverage.append(dict(split=split, mode=mode, solver=solver, threads=thread,
                                          solved=valid, cases=len(matrices), success_rate=valid / len(matrices)))
             reference_thread = min(threads)
-            pairs = [(reference, thread, "hyperlu", thread, "solver")
+            pairs = [(reference, 1 if reference == "klu" else thread, "hyperlu", thread, "solver")
                      for reference in solvers if reference != "hyperlu" for thread in threads]
             pairs += [(solver, reference_thread, solver, thread, "scaling")
-                      for solver in solvers for thread in threads if thread != reference_thread]
+                      for solver in solvers if solver != "klu" for thread in threads if thread != reference_thread]
             for baseline, base_thread, solver, thread, kind in pairs:
                 ratios = []
                 for case in matrices:
@@ -135,7 +146,7 @@ def report(out, coverage, comparisons, update_mode, compare_corrections=False):
              "| --- | --- | --- | ---: | ---: | ---: |"]
     if update_mode == "correct":
         lines[1:1] = ["", "**Solution only.** HyperLU uses prediction, correction and fallback. "
-                      + ("Both HyperLU drivers use correction. CKTSO, if present, uses refactorization."
+                      + ("Both HyperLU drivers use correction. CKTSO and KLU, if present, use refactorization."
                          if compare_corrections else "Reference drivers rebuild numerical factors at each update.")]
     for row in coverage:
         lines.append("| {split} | {mode} | {solver} | {threads} | {solved}/{cases} | {success_rate:.1%} |".format(**row))
@@ -158,6 +169,7 @@ def main():
                         help="Also run the reference HyperLU in solution-only mode")
     parser.add_argument("--lists", nargs="+", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--klu-driver", type=Path, help="Serial KLU workflow worker")
     parser.add_argument("--cktso-lib", type=Path)
     parser.add_argument("--cktso-cwd", type=Path, help="Directory containing CKTSO's license")
     parser.add_argument("--threads", nargs="+", type=int, default=[1, 2, 4])
@@ -182,6 +194,9 @@ def main():
     if args.reference_driver:
         drivers["reference"] = args.reference_driver.resolve(strict=True)
         solvers["reference"] = (None, [])
+    if args.klu_driver:
+        drivers["klu"] = args.klu_driver.resolve(strict=True)
+        solvers["klu"] = (None, [])
     if args.cktso_cwd and not args.cktso_lib:
         parser.error("--cktso-cwd requires --cktso-lib")
     if args.cktso_lib:
@@ -200,31 +215,39 @@ def main():
     records = {}
     with TemporaryDirectory() as temp, (args.out / "runs.csv").open("w", newline="") as raw, \
             (args.out / "steps.csv").open("w", newline="") as steps_file, \
+            (args.out / "phases.csv").open("w", newline="") as phases_file, \
             (args.out / "stderr.log").open("w") as log:
         manifest = Path(temp) / "case.list"
         writer, step_writer = csv.writer(raw), csv.writer(steps_file)
         keys = ("split", "matrix", "solver", "threads", "trial")
         fields = (*MODES, "status", "exit_status", "completed_updates", "max_residual")
+        phase_writer = csv.writer(phases_file)
+        phase_writer.writerow((*keys, "step", "setup_ms", "numeric_ms", "solve_ms"))
         writer.writerow((*keys, *fields))
         step_writer.writerow((*keys, "step", "ms", "residual", "status", "api_status"))
         for number, (case, line) in enumerate(cases.items(), 1):
             manifest.write_text(line)
-            arms = [(solver, thread) for thread in args.threads for solver in solvers]
+            arms = [(solver, thread) for thread in args.threads for solver in solvers if solver != "klu"]
+            if "klu" in solvers:
+                arms.append(("klu", 1))
             for trial in range(args.trials):
                 offset = (number - 1 + trial) % len(arms)
                 for solver, thread in arms[offset:] + arms[:offset]:
                     cwd, extra = solvers[solver]
                     backend = "hyperlu" if solver == "reference" else solver
                     mode = args.update_mode
-                    if mode == "correct" and (solver == "cktso" or
+                    if mode == "correct" and (solver in ("cktso", "klu") or
                                               (solver == "reference" and not args.compare_corrections)):
                         mode = "refactor"  # solution-only comparison against the direct baseline
                     command = [drivers.get(solver, args.driver), backend, manifest,
                                str(thread), str(args.updates),
                                str(args.perturb), str(args.residual), mode, *extra]
-                    row, steps, stderr = run_worker(command, cwd, args.timeout, args.updates, args.residual)
+                    phases = []
+                    row, steps, stderr = run_worker(command, cwd, args.timeout, args.updates,
+                                                    args.residual, phases)
                     records[case, solver, thread, trial] = row
                     prefix = (*case, solver, thread, trial + 1)
+                    phase_writer.writerows((*prefix, *phase) for phase in phases)
                     writer.writerow((*prefix, *(row[k] for k in fields)))
                     for step in steps:
                         step_writer.writerow((*prefix, *step))
@@ -233,6 +256,7 @@ def main():
                         print(stderr, file=log)
                     raw.flush()
                     steps_file.flush()
+                    phases_file.flush()
             print(f"{number}/{len(cases)} {case[0]}/{case[1]}", flush=True)
     coverage, comparisons = summarize(records, cases, solvers, args.threads, args.trials, args.updates)
     write_csv(args.out / "coverage.csv", coverage)

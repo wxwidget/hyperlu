@@ -133,3 +133,12 @@ docs:
 $(BUILD)/test-dfn: tests/dfn.cpp include/hyperlu_dfn.hpp benchmarks/dfn_full.hpp
 	@mkdir -p $(BUILD)
 	$(CXX) -std=c++20 -Wall -Wextra -O3 $(INC) $< -o $@
+
+# Apply the shared style to new modules without rewriting historical kernels.
+CLANG_FORMAT ?= clang-format
+STYLE_FILES = benchmarks/bench_klu_workflow.c \
+              hyperlu_particle.c include/hyperlu_particle.h benchmarks/bench_particle.c tests/particle.c \
+              include/hyperlu_dfn.hpp benchmarks/bench_dfn.cpp benchmarks/dfn_full.hpp tests/dfn.cpp
+.PHONY: check-format
+check-format:
+	$(CLANG_FORMAT) --dry-run --Werror $(STYLE_FILES)
