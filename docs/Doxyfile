@@ -1,7 +1,7 @@
 PROJECT_NAME          = HyperLU
 PROJECT_BRIEF         = "Sparse direct LU solver for real and complex systems"
 OUTPUT_DIRECTORY      = build/api-docs
-INPUT                 = include/hyperlu.h docs/api-guide.md
+INPUT                 = include/hyperlu.h include/hyperlu_particle.h docs/api-guide.md
 USE_MDFILE_AS_MAINPAGE = docs/api-guide.md
 FILE_PATTERNS         = *.h *.md
 GENERATE_HTML         = YES

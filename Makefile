@@ -6,6 +6,7 @@ OPT_FMA  ?= -mfma -mavx2
 LDFLAGS  ?= -pthread -lm
 
 SRCS = hyperlu_util.c \
+       hyperlu_particle.c \
        hyperlu_discover.c \
        hyperlu_reduce.c \
        hyperlu_analyze.c \
@@ -39,6 +40,8 @@ libs: $(BUILD)/libhyperlu.a $(BUILD)/libhyperlu.so
 nofma: $(BUILD)/libhyperlu_nofma.so
 
 int64: $(BUILD)/libhyperlu_i64.a $(BUILD)/libhyperlu_i64.so
+
+$(BUILD)/obj32/hyperlu_particle.o $(BUILD)/obj64/hyperlu_particle.o $(BUILD)/objnf/hyperlu_particle.o: include/hyperlu_particle.h
 
 $(BUILD)/obj32/%.o: %.c hyperlu_internal.h include/hyperlu.h
 	@mkdir -p $(dir $@)
@@ -103,14 +106,16 @@ $(BUILD)/test-mf_stack $(BUILD)/test-mf_stack-i64: hyperlu_mf_real.c
 $(BUILD)/test-correction: benchmarks/correction.h benchmarks/mm_loader.h
 $(BUILD)/test-correction: CFLAGS += -Wno-unused-function
 
-check: $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction $(BUILD)/test-mf_stack
+check: $(BUILD)/test-particle $(BUILD)/test-unit $(BUILD)/test-regression $(BUILD)/test-correction $(BUILD)/test-mf_stack
+	$(BUILD)/test-particle
 	$(BUILD)/test-mf_stack
 	$(BUILD)/test-correction
 	$(BUILD)/test-unit
 	$(BUILD)/test-regression
 	python3 -m unittest discover -s tests -p 'test_*.py'
 
-check-int64: $(BUILD)/test-unit-i64 $(BUILD)/test-regression-i64 $(BUILD)/test-mf_stack-i64
+check-int64: $(BUILD)/test-particle-i64 $(BUILD)/test-unit-i64 $(BUILD)/test-regression-i64 $(BUILD)/test-mf_stack-i64
+	$(BUILD)/test-particle-i64
 	$(BUILD)/test-mf_stack-i64
 	$(BUILD)/test-unit-i64
 	$(BUILD)/test-regression-i64
