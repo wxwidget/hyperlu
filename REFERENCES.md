@@ -4,6 +4,8 @@ Cite HyperLU as *HyperLU contributors. HyperLU, sparse direct LU solver. Version
 
 ## Algorithms
 
+- Pınar, A., and Aykanat, C. (2004). Fast optimal load balancing algorithms for 1D partitioning. *Journal of Parallel and Distributed Computing*, 64(8), 974–996. [HyperLU uses a heuristic over legal cuts](docs/experiments/C10-023/README.md).
+
 - Brent, R. P. (1974). The parallel evaluation of general arithmetic expressions. *Journal of the ACM*, 21(2), 201–206. [DOI](https://doi.org/10.1145/321812.321815) · [Work and span in HyperLU](docs/experiments/C10-021/README.md)
 
 - Rose, D. J., Tarjan, R. E., and Lueker, G. S. (1976). Algorithmic aspects of vertex elimination on graphs. *SIAM Journal on Computing*, 5(2), 266–283. [DOI](https://doi.org/10.1137/0205021) · [Independent sets in HyperLU](docs/experiments/C10-020/README.md)

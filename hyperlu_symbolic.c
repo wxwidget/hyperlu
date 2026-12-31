@@ -304,7 +304,124 @@ int hyperlu_build_etree_and_levels(HyperLUContext *ctx, _uint_t *sym_ap, _uint_t
     return HYPERLU_OK;
 }
 
-/* Build exact minimal DAG level sets from completed L pattern for Cluster+Pipeline ReFactorize */
+/* C10-023. Approximate contiguous weighted partitioning on legal cuts
+ * (compare Pinar & Aykanat, 2004). For a fixed factorization, minimizing
+ * serial border + largest branch means maximizing prefix - largest branch.
+ * Link traversal visits only boundaries still independent at this end. */
+static double branch_cost(const HyperLUContext *ctx, const double *numeric, _uint_t i)
+{
+    if (numeric)
+        return numeric[i];
+    return 8.0 * i + ctx->lu_l_ap[i] + ctx->lu_u_ap[i];
+}
+
+static void consider_border(const HyperLUContext *ctx, const _uint_t *left, const double *numeric,
+                            _uint_t end, int width, HyperluBranches *best)
+{
+    double prefix = branch_cost(ctx, numeric, end);
+    if (prefix * (width - 1) / width <= best->saved)
+        return;
+    HyperluBranches trial = {.width = width};
+    trial.cut[width] = end;
+    _uint_t hi = end;
+    double top = prefix, peak = 0;
+    for (int t = width - 1; t > 0; --t)
+    {
+        /* Match the last branch to the remaining average. Do not cut
+         * through a component. Earlier branches share the remainder. */
+        double target = top * t / (t + 1);
+        _uint_t lo = left[hi - 1];
+        if (!lo)
+            return;
+        double at = branch_cost(ctx, numeric, lo);
+        while (at > target)
+        {
+            _uint_t prev = left[lo - 1];
+            if (!prev)
+                break;
+            double before = branch_cost(ctx, numeric, prev);
+            if (target - before >= at - target)
+                break;
+            lo = prev;
+            at = before;
+        }
+        peak = fmax(peak, top - at);
+        if (prefix - peak <= best->saved)
+            return;
+        trial.cut[t] = lo;
+        hi = lo;
+        top = at;
+    }
+    trial.saved = prefix - fmax(peak, top);
+    if (trial.saved > best->saved)
+        *best = trial;
+}
+
+static void plan_branches(HyperLUContext *ctx, const _uint_t *left)
+{
+    _uint_t end = ctx->fork_end, cut = ctx->fork_cut;
+    if (!end)
+        return;
+    HyperluBranches base = {.width = 2, .cut = {0, cut, end}};
+    for (int t = 2; t <= HYPERLU_BRANCH_MAX; ++t)
+        ctx->numeric_plan[t] = ctx->solve_plan[t] = base;
+    if (ctx->pool_size < 3)
+        return;
+
+    /* One temporary prefix array at plan build time. The numeric model
+     * charges each L edge for traversing its predecessor's U row. Solve
+     * visits each factor entry once, so its prefixes need no extra array. */
+    size_t count = end;
+    if (count >= SIZE_MAX / sizeof(double))
+        return;
+    double *work = malloc((count + 1) * sizeof(*work));
+    if (!work)
+        return;
+    work[0] = 0;
+    for (_uint_t i = 0; i < end; ++i)
+    {
+        double w = 8.0 + (ctx->lu_u_ap[i + 1] - ctx->lu_u_ap[i]);
+        for (_uint_t p = ctx->lu_l_ap[i]; p < ctx->lu_l_ap[i + 1]; ++p)
+        {
+            _uint_t j = ctx->lu_l_ai[p];
+            w += 2.0 + (ctx->lu_u_ap[j + 1] - ctx->lu_u_ap[j]);
+        }
+        work[i + 1] = work[i] + w;
+    }
+    _uint_t stride = 0;
+    for (_uint_t s = 0; s < ctx->sn_count; ++s)
+        if (ctx->sns[s].stride > stride)
+            stride = ctx->sns[s].stride;
+
+    for (int phase = 0; phase < 2; ++phase)
+    {
+        const double *weights = phase ? NULL : work;
+        HyperluBranches *plans = phase ? ctx->solve_plan : ctx->numeric_plan;
+        double first = branch_cost(ctx, weights, cut);
+        base.saved = fmin(first, branch_cost(ctx, weights, end) - first);
+        HyperluBranches best = base;
+        for (int t = 2; t <= HYPERLU_BRANCH_MAX && t <= ctx->pool_size; ++t)
+        {
+            if (!phase || stride <= ctx->n / t)
+            {
+                /* Try progressively larger borders, starting at the original
+                 * C10-022 endpoint. Never divide a dense triangular panel. */
+                for (_uint_t delta = 0; delta <= end / 8; delta = delta ? 4 * delta : 1)
+                {
+                    _uint_t i = end - delta;
+                    if (i < ctx->n && ctx->row_to_sn && ctx->row_to_sn[i] >= 0)
+                        i = ctx->sns[ctx->row_to_sn[i]].start;
+                    if (i)
+                        consider_border(ctx, left, weights, i, t, &best);
+                }
+            }
+            if (t >= 3)
+                plans[t] = best;
+        }
+    }
+    free(work);
+}
+
 /* C10-022. Find a bordered block triangular partition of the actual factors.
  * For each later endpoint i record its earliest neighbour in L union U^T.
  * A cut k is legal until an edge (j,i) with j < k <= i crosses it. The
@@ -365,8 +482,10 @@ static void build_fork(HyperLUContext *ctx, _uint_t *left)
             break;
         left[i] = k;
     }
+    plan_branches(ctx, left);
 }
 
+/* Build exact minimal DAG level sets from completed L pattern for Cluster+Pipeline ReFactorize */
 int hyperlu_build_refactor_deps(HyperLUContext *ctx)
 {
     _uint_t n = ctx->n, k;

@@ -501,11 +501,24 @@ static int run_parallel_refactor(HyperLUContext *ctx, const _double_t *csr_ax, i
     ctx->par_mode = 1;
     ctx->active_threads = threads;
 
+    const HyperluBranches *plan = ctx->fork_end && threads <= HYPERLU_BRANCH_MAX
+                                   ? &ctx->numeric_plan[threads] : NULL;
+    ctx->branch_job = plan;
+    if (plan) ctx->active_threads = plan->width;
     ret = hyperlu_parallel_dispatch(ctx, ctx->is_complex ? HYPERLU_JOB_REFACTOR_COMPLEX : HYPERLU_JOB_REFACTOR_REAL);
-    if (ret == HYPERLU_OK && ctx->fork_end && threads == 2 && !ctx->is_complex)
+    ctx->branch_job = NULL;
+    /* Preserve the requested budget for the independently priced solve.
+     * Exclude idle workers' counters from this refactorization. */
+    ctx->active_threads = threads;
+    if (plan)
+    {
+        for (t = plan->width; t < threads; ++t) ctx->workers[t].flops = 0;
+        threads = plan->width;
+    }
+    if (ret == HYPERLU_OK && plan)
     {
         HyperluThreadWork *ws = &ctx->workers[0];
-        for (_uint_t k = ctx->fork_end; k < n; ++k)
+        for (_uint_t k = plan->cut[threads]; k < n; ++k)
         {
             ret = hyperlu_refactorize_real_row(ctx, ws, csr_ax, k);
             if (ret != HYPERLU_OK)

@@ -182,12 +182,11 @@ static void run_worker_job(HyperluThreadWork *ws, HyperluJobType job)
         ws->perturbed_pivots = 0;
         ws->status = HYPERLU_OK;
 
-        /* The two branches share no pivot rows. Dispatch completion joins
-         * them before the caller handles the common tail. */
-        if (job == HYPERLU_JOB_REFACTOR_REAL && ctx->fork_end && ctx->workers_active == 2)
+        /* Independent branches share no pivot rows. Join before the tail. */
+        if (job == HYPERLU_JOB_REFACTOR_REAL && ctx->branch_job)
         {
-            _uint_t lo = ws->tid ? ctx->fork_cut : 0;
-            _uint_t hi = ws->tid ? ctx->fork_end : ctx->fork_cut;
+            _uint_t lo = ctx->branch_job->cut[ws->tid];
+            _uint_t hi = ctx->branch_job->cut[ws->tid + 1];
             for (_uint_t k = lo; k < hi; ++k)
             {
                 rc = hyperlu_refactorize_real_row(ctx, ws, ctx->par_ax, k);

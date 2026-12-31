@@ -215,6 +215,14 @@ typedef struct
     int factored_once, exported;
 } HyperluSchurPlan;
 
+#define HYPERLU_BRANCH_MAX 4
+typedef struct
+{
+    int width;
+    _uint_t cut[HYPERLU_BRANCH_MAX + 1];
+    double saved;
+} HyperluBranches;
+
 typedef struct HyperLUContext
 {
     /* MUST BE FIRST for Itanium C++ ABI IHyperLU vtable compatibility! */
@@ -379,6 +387,8 @@ typedef struct HyperLUContext
 
     /* Solve scratch buffers (length n) */
     _uint_t fork_cut, fork_end; /* Independent [0,cut), [cut,end), then shared tail. */
+    HyperluBranches numeric_plan[HYPERLU_BRANCH_MAX + 1], solve_plan[HYPERLU_BRANCH_MAX + 1];
+    const HyperluBranches *branch_job; /* Immutable until dispatch joins. */
     const double *fork_rhs;
     double *fork_x;
     _double_t *solve_y;

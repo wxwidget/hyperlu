@@ -1,0 +1,13 @@
+matrix,phase,budget,branches,serial_rows,rows_1,rows_2,rows_3,rows_4
+transient,numeric,2,2,749,96516,81601,0,0
+transient,numeric,3,3,817,64254,58759,55036,0
+transient,numeric,4,3,817,64254,58759,55036,0
+transient,solve,2,2,749,96516,81601,0,0
+transient,solve,3,3,784,64196,55963,57923,0
+transient,solve,4,4,817,39150,37631,46232,55036
+rajat29,numeric,2,2,6,321982,322006,0,0
+rajat29,numeric,3,3,7,281778,219916,142293,0
+rajat29,numeric,4,4,7,202828,172551,170542,98066
+rajat29,solve,2,2,6,321982,322006,0,0
+rajat29,solve,3,3,7,232829,212837,198321,0
+rajat29,solve,4,4,7,173320,169549,155078,146040

@@ -39,6 +39,80 @@ static void assemble(int bridge, double shift)
     ap[N] = p;
 }
 
+/* C10-023. Four equal chains have a known optimal contiguous split.
+ * Each connects to the final row, which must stay outside the workers. */
+static void check_four_chains(void)
+{
+    enum
+    {
+        W = M / 2
+    };
+    if (sysconf(_SC_NPROCESSORS_ONLN) < 2)
+        return;
+    IHyperLU solver = NULL;
+    double *cfg;
+    CHECK(HyperLU_Initialize(&solver, &cfg, NULL, NULL) == HYPERLU_OK);
+    CHECK(HyperLU_CreateThreads(solver, 4) == HYPERLU_OK);
+    HyperLUContext *ctx = (HyperLUContext *)solver;
+    cfg[3] = ORDERING_NATURAL;
+    cfg[13] = cfg[23] = 0;
+    _uint_t p = 0;
+    for (_uint_t i = 0; i < N; ++i)
+    {
+        ap[i] = p;
+        if (i == N - 1)
+        {
+            for (_uint_t j = 1; j <= 4; ++j)
+                ai[p++] = j * W - 1;
+        }
+        else if (i % W)
+            ai[p++] = i - 1;
+        diag[i] = p;
+        ai[p++] = i;
+        if (i < N - 1)
+            ai[p++] = (i + 1) % W ? i + 1 : N - 1;
+        exact[i] = (int)(i % 7) - 3;
+    }
+    ap[N] = p;
+    for (int step = 0; step < 5; ++step)
+    {
+        for (_uint_t i = 0; i < N; ++i)
+        {
+            rhs[i] = 0;
+            for (_uint_t q = ap[i]; q < ap[i + 1]; ++q)
+            {
+                ax[q] = q == diag[i] ? 6 + step : -0.5;
+                rhs[i] += ax[q] * exact[ai[q]];
+            }
+        }
+        if (!step)
+        {
+            CHECK(HyperLU_Analyze(solver, N, ax, ai, ap, MATRIX_ROW_REAL, NULL, NULL, NULL, NULL) ==
+                  HYPERLU_OK);
+            CHECK(HyperLU_Factorize(solver, ax, 1) == HYPERLU_OK);
+            CHECK(ctx->fork_end == N - 1);
+            CHECK(ctx->numeric_plan[4].width == 4 && ctx->solve_plan[4].width == 4);
+            for (_uint_t j = 0; j <= 4; ++j)
+                CHECK(ctx->numeric_plan[4].cut[j] == j * W && ctx->solve_plan[4].cut[j] == j * W);
+            ax[diag[3 * W]] = 0;
+            CHECK(HyperLU_ReFactorize(solver, ax, 4) == HYPERLU_ERR_NUM_SINGULAR);
+            CHECK(ctx->stat[18] == 3 * W && !ctx->branch_job);
+            continue;
+        }
+        const int requests[] = {0, 4, 2, 3, 4};
+        CHECK(HyperLU_ReFactorize(solver, ax, requests[step]) == HYPERLU_OK);
+        if (step == 4)
+        {
+            CHECK(HyperLU_DestroyThreads(solver) == HYPERLU_OK);
+            CHECK(HyperLU_CreateThreads(solver, 2) == HYPERLU_OK);
+        }
+        CHECK(HyperLU_Solve(solver, rhs, NULL) == HYPERLU_OK);
+        check_vector(rhs, exact, N);
+        CHECK(!ctx->branch_job);
+    }
+    CHECK(HyperLU_Free(solver) == HYPERLU_OK);
+}
+
 int main(void)
 {
     IHyperLU solver = NULL;
@@ -89,6 +163,7 @@ int main(void)
         }
     }
     CHECK(HyperLU_Free(solver) == HYPERLU_OK);
+    check_four_chains();
     puts("parallel branch tests passed");
     return EXIT_SUCCESS;
 }

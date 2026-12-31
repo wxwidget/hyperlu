@@ -172,9 +172,9 @@ static void solve_interval(HyperLUContext *ctx, _uint_t lo, _uint_t hi, int back
 void hyperlu_solve_branch(HyperLUContext *ctx, int tid, int backward)
 {
     double *scratch = ctx->solve_z;
-    if (tid && scratch)
-        scratch += ctx->n / 2;
-    solve_interval(ctx, tid ? ctx->fork_cut : 0, tid ? ctx->fork_end : ctx->fork_cut, backward, scratch);
+    const HyperluBranches *plan = ctx->branch_job;
+    if (scratch) scratch += tid * (ctx->n / plan->width);
+    solve_interval(ctx, plan->cut[tid], plan->cut[tid + 1], backward, scratch);
 }
 
 int hyperlu_solve_real(HyperLUContext *ctx, const _double_t *b, _double_t *x)
@@ -200,16 +200,23 @@ int hyperlu_solve_real(HyperLUContext *ctx, const _double_t *b, _double_t *x)
     if (ctx->fork_end && ctx->threads_created && ctx->pool_size >= 2 && ctx->active_threads >= 2)
     {
         int saved = ctx->active_threads;
-        ctx->active_threads = 2;
+        int limit = saved < HYPERLU_BRANCH_MAX ? saved : HYPERLU_BRANCH_MAX;
+        /* The caller may have recreated a smaller pool after factorization. */
+        if (limit > ctx->pool_size) limit = ctx->pool_size;
+        const HyperluBranches *plan = &ctx->solve_plan[limit];
+        ctx->branch_job = plan;
+        ctx->active_threads = plan->width;
+        _uint_t end = plan->cut[plan->width];
         ctx->fork_rhs = b;
         ctx->fork_x = x;
         int rc = hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_FORWARD);
         if (rc == HYPERLU_OK)
         {
-            solve_interval(ctx, ctx->fork_end, n, 0, ztmp);
-            solve_interval(ctx, ctx->fork_end, n, 1, ztmp);
+            solve_interval(ctx, end, n, 0, ztmp);
+            solve_interval(ctx, end, n, 1, ztmp);
             rc = hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_BACKWARD);
         }
+        ctx->branch_job = NULL;
         ctx->fork_rhs = NULL;
         ctx->fork_x = NULL;
         ctx->active_threads = saved;
