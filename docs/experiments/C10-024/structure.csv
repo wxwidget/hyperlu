@@ -1,0 +1,13 @@
+matrix,solver,threads,order,static_pivot_failed,factor_entries,structural_flops
+hcircuit,hyperlu,1,12,0,643138,2566989
+hcircuit,hyperlu,4,12,0,643138,2566989
+hcircuit,klu,1,0,,625958,2303128
+transient,hyperlu,1,8,0,1900308,152221079
+transient,hyperlu,4,8,0,1900308,152221079
+transient,klu,1,0,,2085900,259916319
+rajat26,hyperlu,1,8,0,336515,1384256
+rajat26,hyperlu,4,8,0,336515,1384256
+rajat26,klu,1,0,,336820,1333395
+rajat29,hyperlu,1,12,1,4008457,13535037
+rajat29,hyperlu,4,12,1,4008457,13535037
+rajat29,klu,1,0,,4085975,14946757

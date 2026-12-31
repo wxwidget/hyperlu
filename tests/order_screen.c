@@ -140,6 +140,56 @@ static void check_dispatch(void)
         CHECK(!pool->par_order_cands && !pool->par_order_count);
         free(result.parent);
     }
+    /* C10-024. Exactly 64 leaves in a 16384-vertex graph pass the
+     * threshold. Isolated vertices do not count as leaves. */
+    static _uint_t offsets[M + 1];
+    for (int i = 0; i < M; ++i)
+        offsets[i + 1] = offsets[i] + (i < 63);
+    CHECK(!has_leaf_fringe(M, offsets));
+    offsets[M]++;
+    CHECK(has_leaf_fringe(M, offsets));
+
+    /* A K5 with one leaf falls below the one-fifth wave threshold.
+     * Two leaves pass. A rejected trial must restore the parallel pair. */
+    enum
+    {
+        G = 7 * 3000
+    };
+    static _uint_t row_ptr[G + 1], column[4 * G], permutation[G];
+    for (_uint_t width = 6; width <= 7; ++width)
+    {
+        _uint_t len = 0, n = width * 3000;
+        for (_uint_t i = 0; i < n; ++i)
+        {
+            row_ptr[i] = len;
+            _uint_t root = i - i % width;
+            if (i >= root + 5)
+                column[len++] = root;
+            else
+            {
+                _uint_t limit = root + (i == root ? width : 5);
+                for (_uint_t j = root; j < limit; ++j)
+                    if (j != i)
+                        column[len++] = j;
+            }
+        }
+        row_ptr[n] = len;
+        cfg[27] = 0;
+        result = select_order(pool, n, row_ptr, column, 16, methods, 2, permutation, 0);
+        if (width == 6)
+            CHECK(result.method != HYPERLU_ORD_CONTRACT && result.span > 0);
+        else
+        {
+            CHECK(result.method == HYPERLU_ORD_CONTRACT);
+            CHECK(result.pred_nnz == len && result.pred_flops == 64 * 3000);
+        }
+        free(result.parent);
+        cfg[27] = -1;
+        result = select_order(pool, n, row_ptr, column, 16, methods, 2, permutation, 0);
+        CHECK(result.method != HYPERLU_ORD_CONTRACT && result.span == 0);
+        free(result.parent);
+    }
+
     /* One dense component hidden among isolated nodes passes the initial
      * density filter but exceeds the 192 work/entry limit. All three
      * methods tie, so only a full fallback can return the first slot. */

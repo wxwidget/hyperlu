@@ -225,16 +225,33 @@ static double parallel_order_score(const HyperluOrderCand *c, _uint_t n, int wor
     return work / workers + (1.0 - 1.0 / workers) * c->span;
 }
 
+/* C10-024. Each degree-one vertex can be removed without introducing
+ * any fill. Use their frequency only as a cheap admission heuristic for
+ * the independent-set probe. It does not bound the cost of the core.
+ * Inspect CSR offsets only and stop once the quota has been met. */
+static int has_leaf_fringe(_uint_t n, const _uint_t *ap)
+{
+    _uint_t needed = (n + 255) / 256;
+    for (_uint_t i = 0; i < n; ++i)
+        if (ap[i + 1] - ap[i] == 1 && --needed == 0) return 1;
+    return 0;
+}
+
 /* Every worker reads the same graph until dispatch joins. Preserve the
  * method list order when breaking equal-cost ties, including on SCCs. */
 static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap,
                                      _uint_t *ai, _uint_t dense, const int *methods,
                                      int count, _uint_t *perm, int block)
 {
-    /* Bound scratch space and retain the ordinary race on costly cores. */
+    /* For a leaf-rich parallel graph try one contracted core before
+     * launching the full-graph AMO pair. Keep the C10-020 work guard
+     * and the original fallback, including explicit full search. */
+    int parallel = (int)ctx->cfg[3] == ORDERING_BEST_PARALLEL && n >= 256;
     if (ai && ctx->has_static_scale && !ctx->is_complex && !ctx->disable_schur &&
-        ctx->cfg[27] == 0 && ctx->cfg[22] >= 0 && (int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL &&
-        n >= 16384 && n <= 1048576 && ap[n] >= 3 * n && ap[n] <= 6 * n)
+        ctx->cfg[27] == 0 && ctx->cfg[22] >= 0 && n >= 16384 && n <= 1048576 &&
+        ap[n] >= 3 * n && ap[n] <= 6 * n &&
+        ((int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL ||
+         (parallel && ctx->threads_created && ctx->pool_size > 1 && has_leaf_fringe(n, ap))))
     {
         HyperluOrderCand reduced = {0};
         if (contract_order(0, n, ap, ai, dense, perm, &reduced) &&
@@ -247,7 +264,6 @@ static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap
      * their original semantics. Positive cfg[27] keeps the previous shortlist. */
     int fast = ctx->cfg[27] > 0 && (int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL &&
                ctx->cfg[22] >= 0 && !ctx->disable_schur && n > 512;
-    int parallel = (int)ctx->cfg[3] == ORDERING_BEST_PARALLEL && n >= 256;
     for (int i = 0; i < count; ++i) candidates[i].method = methods[i];
     ctx->par_order_n = n;
     ctx->par_sym_ap = ap;

@@ -28,6 +28,8 @@ Ratios are geometric means of baseline time divided by HyperLU time. Values abov
 
 The benchmark selects `cfg[3] = ORDERING_BEST_SEQUENTIAL`. Set `cfg[27] = -1` before analysis to disable the [ordering screen](docs/experiments/C10-017/README.md) if it increases fill. The library default remains parallel ordering.
 
+[Parallel first-solve audit](docs/experiments/C10-024/README.md) · On four circuits with four threads requested and a two-CPU quota, a leaf-based ordering screen reached 1.267× for the first solve and 1.173× overall versus fa6eb05 in three paired trials. Against single-thread KLU, the two external trials gave 0.633× for the first solve, 1.750× for ten updates and 1.090× overall. The first solve remains the main gap.
+
 [Work-balanced branches](docs/experiments/C10-023/README.md) · With four threads requested on a two-CPU quota, HyperLU ran ten coefficient updates 1.312× faster than 4b535ce across four circuits. Including the first solve gives 1.115×. Compared with fixed two-branch scheduling in the same pool, the two eligible circuits gained 1.064× overall.
 
 [Parallel refactorization and triangular solve](docs/experiments/C10-022/README.md) · Two independent ranges of the LU factors can share a small trailing block. On rajat29, ten updates ran 2.059× faster than bebb1b2 with two threads. Including the first solve gives 1.132× on rajat29 and 1.039× across four circuits. The first solve alone fell to 0.911× across those circuits.

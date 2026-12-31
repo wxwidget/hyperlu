@@ -88,7 +88,9 @@ cfg[27]: For ORDERING_BEST_SEQUENTIAL with flop scoring, 0 screens AMO2/AMO3
          Positive enables the legacy shortlist above 512 vertices. Negative
          requests full search. Screening may increase fill. [default] 0
          With BEST_PARALLEL and a thread pool, zero enables paired AMO2/AMO3
-         screening on the same scaled real graphs. Nonzero keeps full search.
+         screening on the same scaled real graphs. At least one degree-one
+         vertex per 256 vertices triggers a reduced-core trial first.
+         Nonzero keeps full search in parallel mode.
 */
 
 /*-------------------------------------------------------------------------------------------------*/
