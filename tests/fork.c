@@ -113,6 +113,44 @@ static void check_four_chains(void)
     CHECK(HyperLU_Free(solver) == HYPERLU_OK);
 }
 
+/* C10-025. Start from a known flat pattern. The first case swaps two local
+ * columns. The second can only pivot into the shared border. */
+static void check_dynamic(int border)
+{
+    IHyperLU solver = NULL;
+    double *cfg;
+    CHECK(HyperLU_Initialize(&solver, &cfg, NULL, NULL) == HYPERLU_OK);
+    CHECK(HyperLU_CreateThreads(solver, 2) == HYPERLU_OK);
+    HyperLUContext *ctx = (HyperLUContext *)solver;
+    cfg[3] = ORDERING_NATURAL;
+    cfg[13] = cfg[18] = cfg[23] = 0;
+    assemble(0, 0);
+    /* Exact cancellation after eliminating the first entry. Factorize
+     * receives different values, so the probe cannot supply any factors. */
+    ax[diag[1]] = 0.015625;
+    CHECK(HyperLU_Analyze(solver, N, ax, ai, ap, MATRIX_ROW_REAL, NULL, NULL, NULL, NULL) == HYPERLU_OK);
+    CHECK(!ctx->has_sym_lu);
+    CHECK(ctx->early_plan.width == 2 && ctx->early_plan.cut[1] == M);
+    ax[diag[1]] = 4;
+    _uint_t i = border ? M - 1 : M;
+    ax[diag[i]] = 0;
+    if (border)
+        ax[diag[i] - 1] = 0;
+    rhs[i] = 0;
+    for (_uint_t q = ap[i]; q < ap[i + 1]; ++q)
+        rhs[i] += ax[q] * exact[ai[q]];
+    CHECK(HyperLU_Factorize(solver, ax, 2) == HYPERLU_OK);
+    CHECK(ctx->static_piv_failed && !ctx->branch_job);
+    CHECK(ctx->active_threads == (border ? 1 : 2));
+    CHECK(ctx->piv_col[i] == (border ? N - 1 : M + 1));
+    CHECK(HyperLU_Solve(solver, rhs, out) == HYPERLU_OK);
+    check_vector(out, exact, N);
+    CHECK(HyperLU_ReFactorize(solver, ax, 2) == HYPERLU_OK);
+    CHECK(HyperLU_Solve(solver, rhs, out) == HYPERLU_OK);
+    check_vector(out, exact, N);
+    CHECK(HyperLU_Free(solver) == HYPERLU_OK);
+}
+
 int main(void)
 {
     IHyperLU solver = NULL;
@@ -129,6 +167,7 @@ int main(void)
         cfg[13] = bridge ? 1 : 0;
         CHECK(HyperLU_Analyze(solver, N, ax, ai, ap, MATRIX_ROW_REAL, NULL, NULL, NULL, NULL) ==
               HYPERLU_OK);
+        CHECK(!ctx->early_plan.width);
         CHECK(HyperLU_Factorize(solver, ax, 1) == HYPERLU_OK);
         if (!bridge)
         {
@@ -164,6 +203,8 @@ int main(void)
     }
     CHECK(HyperLU_Free(solver) == HYPERLU_OK);
     check_four_chains();
+    check_dynamic(0);
+    check_dynamic(1);
     puts("parallel branch tests passed");
     return EXIT_SUCCESS;
 }

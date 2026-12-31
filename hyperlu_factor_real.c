@@ -54,7 +54,7 @@ static inline int ensure_row_cap_real(
 /*
  * Symbolic reach (DFS on upper factor U) + numeric accumulation for row k.
  * mode:
- *   allow_pivoting = 1: full threshold partial pivoting (serial only, updates col_to_step/piv_col)
+ *   allow_pivoting = 1: threshold partial pivoting (serial or independent branches)
  *   allow_pivoting = 0: fixed column order (safe for parallel Factorize when col_to_step is pre-filled!)
  */
 static int factor_real_row_impl(
@@ -412,6 +412,20 @@ static int factor_real_row_impl(
         /* Commit pivot choice */
         if (allow_pivoting)
         {
+            /* C10-025. By the bordered partition, each input row sees only
+             * local columns and the common border. DFS preserves this if
+             * every pivot is local. Never publish a shared border pivot:
+             * join all workers and retry unrestricted in serial instead. */
+            if (ctx->branch_job)
+            {
+                _uint_t step = ctx->col_inv[chosen_c];
+                if (step < ctx->branch_job->cut[ws->tid] ||
+                    step >= ctx->branch_job->cut[ws->tid + 1])
+                {
+                    ws->singular_row = r_orig;
+                    return HYPERLU_ERR_NUM_SINGULAR;
+                }
+            }
             piv_col[k] = chosen_c;
             col_to_step[chosen_c] = k;
         }
@@ -446,12 +460,18 @@ int hyperlu_factorize_real_row(
     const _double_t *ax,
     _uint_t k)
 {
-    return factor_real_row_impl(ctx, ws, ax, k, 0,
+    return factor_real_row_impl(ctx, ws, ax, k, ctx->branch_job != NULL,
                                 ctx->par_pivot_tol, ctx->par_perturb_eps,
                                 ctx->par_do_dyn_scale);
 }
 
 int hyperlu_factorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
+{
+    return hyperlu_factorize_real_dynamic(ctx, ax, NULL);
+}
+
+int hyperlu_factorize_real_dynamic(HyperLUContext *ctx, const _double_t *ax,
+                                   const HyperluBranches *plan)
 {
     _uint_t n = ctx->n, k;
     int ret;
@@ -481,7 +501,26 @@ int hyperlu_factorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
     ctx->serial_ws.perturbed_pivots = 0;
     ctx->serial_ws.status = HYPERLU_OK;
 
-    for (k = 0; k < n; ++k)
+    k = 0;
+    if (plan)
+    {
+        ctx->par_ax = ax;
+        ctx->par_pivot_tol = pivot_tol;
+        ctx->par_perturb_eps = 0.0;
+        ctx->par_do_dyn_scale = do_dyn_scale;
+        ctx->branch_job = plan;
+        ctx->active_threads = plan->width;
+        ret = hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_FACTOR_REAL);
+        ctx->branch_job = NULL;
+        if (ret != HYPERLU_OK) return ret;
+        for (int t = 0; t < plan->width; ++t)
+        {
+            ctx->serial_ws.flops += ctx->workers[t].flops;
+            ctx->serial_ws.offdiag_pivots += ctx->workers[t].offdiag_pivots;
+        }
+        k = plan->cut[plan->width];
+    }
+    for (; k < n; ++k)
     {
         ret = factor_real_row_impl(ctx, &ctx->serial_ws, ax, k, 1,
                                    pivot_tol, perturb_eps, do_dyn_scale);
@@ -492,7 +531,7 @@ int hyperlu_factorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
         }
     }
 
-    ret = hyperlu_flatten_factors(ctx);
+    ret = hyperlu_flatten_dynamic(ctx, plan != NULL);
     if (ret != HYPERLU_OK) return ret;
 
     ret = hyperlu_build_refactor_deps(ctx);
@@ -501,6 +540,9 @@ int hyperlu_factorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
     ctx->total_factor_flops = ctx->serial_ws.flops;
     ctx->solve_flops = 2.0 * (double)(ctx->nnz_l + ctx->nnz_u - n) + (double)n;
     ctx->factor_mem_bytes = ctx->serial_ws.arena.total_bytes;
+    if (plan)
+        for (int t = 0; t < plan->width; ++t)
+            ctx->factor_mem_bytes += ctx->workers[t].arena.total_bytes;
     ctx->stat[8]  = (double)(ctx->nnz_l + ctx->nnz_u - n);
     ctx->stat[9]  = (double)ctx->nnz_l;
     ctx->stat[10] = (double)ctx->nnz_u;

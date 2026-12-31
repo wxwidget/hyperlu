@@ -98,6 +98,12 @@ static void run_worker_job(HyperluThreadWork *ws, HyperluJobType job)
     HyperLUContext *ctx = ws->ctx;
     _uint_t n = ctx->n;
 
+    if (job == HYPERLU_JOB_PACK_REAL)
+    {
+        hyperlu_pack_real_worker(ctx);
+        return;
+    }
+
     if (job == HYPERLU_JOB_FORWARD || job == HYPERLU_JOB_BACKWARD)
     {
         hyperlu_solve_branch(ctx, ws->tid, job == HYPERLU_JOB_BACKWARD);
@@ -183,13 +189,14 @@ static void run_worker_job(HyperluThreadWork *ws, HyperluJobType job)
         ws->status = HYPERLU_OK;
 
         /* Independent branches share no pivot rows. Join before the tail. */
-        if (job == HYPERLU_JOB_REFACTOR_REAL && ctx->branch_job)
+        if (!is_cplx && ctx->branch_job)
         {
             _uint_t lo = ctx->branch_job->cut[ws->tid];
             _uint_t hi = ctx->branch_job->cut[ws->tid + 1];
             for (_uint_t k = lo; k < hi; ++k)
             {
-                rc = hyperlu_refactorize_real_row(ctx, ws, ctx->par_ax, k);
+                rc = is_refac ? hyperlu_refactorize_real_row(ctx, ws, ctx->par_ax, k)
+                              : hyperlu_factorize_real_row(ctx, ws, ctx->par_ax, k);
                 if (rc != HYPERLU_OK)
                 {
                     int expected = HYPERLU_OK;
@@ -199,7 +206,7 @@ static void run_worker_job(HyperluThreadWork *ws, HyperluJobType job)
                     return;
                 }
             }
-            ws->w_dirty = 0;
+            ws->w_dirty = !is_refac;
             return;
         }
 

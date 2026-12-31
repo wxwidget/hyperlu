@@ -129,6 +129,7 @@ typedef enum
     HYPERLU_JOB_MF_SOLVE_CPLX,
     HYPERLU_JOB_MF_REAL_EXT,
     HYPERLU_JOB_MF_SOLVE_REAL_EXT,
+    HYPERLU_JOB_PACK_REAL,
     HYPERLU_JOB_FORWARD,
     HYPERLU_JOB_BACKWARD,
     HYPERLU_JOB_FACTOR_COMPLEX_DYN
@@ -386,6 +387,7 @@ typedef struct HyperLUContext
     int              static_piv_failed;
 
     /* Solve scratch buffers (length n) */
+    HyperluBranches early_plan; /* Input partition, consumed once before dynamic LU. */
     _uint_t fork_cut, fork_end; /* Independent [0,cut), [cut,end), then shared tail. */
     HyperluBranches numeric_plan[HYPERLU_BRANCH_MAX + 1], solve_plan[HYPERLU_BRANCH_MAX + 1];
     const HyperluBranches *branch_job; /* Immutable until dispatch joins. */
@@ -555,6 +557,7 @@ int hyperlu_order_block(HyperLUContext *, _uint_t, _uint_t *, _uint_t *, _uint_t
                         _uint_t *, int *, double *, double *);
 int hyperlu_order_graph(HyperLUContext *, const double *, const _uint_t *, _uint_t *,
                         _uint_t **, _uint_t **, int *, _uint_t *, double *, double *);
+int hyperlu_probe_branches(HyperLUContext *, const double *);
 void hyperlu_prepare_numeric_plan(HyperLUContext *, size_t);
 int hyperlu_decide_threads(HyperLUContext *, int, int);
 
@@ -611,6 +614,8 @@ int  hyperlu_build_etree_and_levels(HyperLUContext *ctx, _uint_t *sym_ap, _uint_
 int  hyperlu_build_refactor_deps(HyperLUContext *ctx);
 void hyperlu_compute_parity(HyperLUContext *ctx);
 void hyperlu_reset_factors(HyperLUContext *ctx);
+void hyperlu_pack_real_worker(HyperLUContext *ctx);
+int  hyperlu_flatten_dynamic(HyperLUContext *ctx, int parallel);
 int  hyperlu_flatten_factors(HyperLUContext *ctx);
 int  hyperlu_build_supernodes(HyperLUContext *ctx);
 void hyperlu_try_build_mf(HyperLUContext *ctx);
@@ -621,6 +626,8 @@ void hyperlu_btf_update_f_steps(HyperLUContext *ctx);
 void hyperlu_btf_update_f_values(HyperLUContext *ctx, const _double_t *ax);
 
 /* Factor & refactor kernels (hyperlu_factor_real.c, hyperlu_factor_complex.c) */
+int  hyperlu_factorize_real_dynamic(HyperLUContext *ctx, const _double_t *ax,
+                                    const HyperluBranches *plan);
 int  hyperlu_factorize_real_serial(HyperLUContext *ctx, const _double_t *ax);
 int  hyperlu_refactorize_real_serial(HyperLUContext *ctx, const _double_t *ax);
 int  hyperlu_factorize_real_row(HyperLUContext *ctx, HyperluThreadWork *ws,

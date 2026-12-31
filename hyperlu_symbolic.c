@@ -422,6 +422,100 @@ static void plan_branches(HyperLUContext *ctx, const _uint_t *left)
     free(work);
 }
 
+static HyperluBranches find_border(const HyperLUContext *ctx, _uint_t *left)
+{
+    _uint_t n = ctx->n;
+    HyperluBranches plan = {0};
+    _uint_t best = n / 4;
+    for (_uint_t i = 0;; ++i)
+    {
+        _uint_t k = i, stop = i == n ? 0 : left[i];
+        while (k > stop)
+        {
+            _uint_t gain = k < i - k ? k : i - k;
+            if (gain > best && (i == n || !ctx->row_to_sn || ctx->row_to_sn[i] < 0 ||
+                                ctx->sns[ctx->row_to_sn[i]].start == i))
+            {
+                best = gain;
+                plan.width = 2;
+                plan.cut[1] = k;
+                plan.cut[2] = i;
+            }
+            k = left[k - 1];
+        }
+        if (i == n)
+            break;
+        left[i] = k;
+    }
+    return plan;
+}
+
+/* C10-025. In fixed order, the leading principal block evolves independently
+ * of all trailing columns. Probe only that block for early cancellation.
+ * This is a routing hint, never a singularity verdict (values may change
+ * between Analyze and Factorize). See Gilbert & Peierls, SIAM JSSC 1988. */
+static int early_cancellation(const HyperLUContext *ctx, const double *ax)
+{
+    enum { W = 128 };
+    double *a = calloc(W * W, sizeof(*a));
+    if (!a) return 0;
+    int weak = 0;
+    for (_uint_t i = 0; i < W; ++i)
+    {
+        double *row = a + i * W;
+        double scale = ctx->row_scale[ctx->row_perm[i]];
+        for (_uint_t p = ctx->b_ap[i]; p < ctx->b_ap[i + 1]; ++p)
+        {
+            _uint_t c = ctx->b_ai[p], j = ctx->col_inv[c];
+            if (j < W)
+                row[j] = scale * ax[ctx->b_map[p]] * ctx->col_scale[c];
+        }
+        double original = fabs(row[i]);
+        for (_uint_t j = 0; j < i; ++j)
+        {
+            if (row[j] == 0.0) continue;
+            const double *u = a + j * W;
+            double l = row[j] * (1.0 / u[j]);
+            for (_uint_t q = j + 1; q < W; ++q)
+                row[q] -= l * u[q];
+        }
+        if (fabs(row[i]) <= 1e-12 * original)
+        {
+            weak = 1;
+            break;
+        }
+    }
+    free(a);
+    return weak;
+}
+
+/* Apply the same cut certificate to B before any symbolic fill is built.
+ * No edge may join different branches. Shared columns are read-only until
+ * both workers join. The dynamic pivot guard enforces this invariant. */
+int hyperlu_probe_branches(HyperLUContext *ctx, const double *ax)
+{
+    _uint_t n = ctx->n;
+    if (!ax || ctx->is_complex || !ctx->threads_created || ctx->pool_size < 2 ||
+        n < 131072 || ctx->btf_active || ctx->cfg[18] > 0 || ctx->cfg[12] != 0 ||
+        !early_cancellation(ctx, ax))
+        return 0;
+
+    _uint_t *left = malloc((size_t)n * sizeof(*left));
+    if (!left) return 0;
+    for (_uint_t i = 0; i < n; ++i)
+        left[i] = i;
+    for (_uint_t i = 0; i < n; ++i)
+        for (_uint_t p = ctx->b_ap[i]; p < ctx->b_ap[i + 1]; ++p)
+        {
+            _uint_t j = ctx->col_inv[ctx->b_ai[p]];
+            if (j < left[i]) left[i] = j;
+            if (i < left[j]) left[j] = i;
+        }
+    ctx->early_plan = find_border(ctx, left);
+    free(left);
+    return ctx->early_plan.width != 0;
+}
+
 /* C10-022. Find a bordered block triangular partition of the actual factors.
  * For each later endpoint i record its earliest neighbour in L union U^T.
  * A cut k is legal until an edge (j,i) with j < k <= i crosses it. The
@@ -462,26 +556,9 @@ static void build_fork(HyperLUContext *ctx, _uint_t *left)
             if (sn->start < left[sn->cols[q]])
                 left[sn->cols[q]] = sn->start;
     }
-    _uint_t best = n / 4;
-    for (_uint_t i = 0;; ++i)
-    {
-        _uint_t k = i, stop = i == n ? 0 : left[i];
-        while (k > stop)
-        {
-            _uint_t gain = k < i - k ? k : i - k;
-            if (gain > best && (i == n || !ctx->row_to_sn || ctx->row_to_sn[i] < 0 ||
-                                ctx->sns[ctx->row_to_sn[i]].start == i))
-            {
-                best = gain;
-                ctx->fork_cut = k;
-                ctx->fork_end = i;
-            }
-            k = left[k - 1];
-        }
-        if (i == n)
-            break;
-        left[i] = k;
-    }
+    HyperluBranches plan = find_border(ctx, left);
+    ctx->fork_cut = plan.cut[1];
+    ctx->fork_end = plan.cut[2];
     plan_branches(ctx, left);
 }
 
@@ -692,22 +769,64 @@ static void sort_csr_pair_cplx(_uint_t *idx, _double_t *val, _int_t len)
     if (len > 1) sort_csr_pair_cplx_range(idx, val, 0, len - 1);
 }
 
+/* C10-025. Prefix sums assign disjoint destinations. Pack and sort each
+ * row while its data is hot. Dynamic chunks absorb the denser border. */
+void hyperlu_pack_real_worker(HyperLUContext *ctx)
+{
+    for (;;)
+    {
+        _uint_t chunk = __atomic_fetch_add(&ctx->par_next_row, 1, __ATOMIC_RELAXED);
+        if (chunk > (ctx->n - 1) / 512) return;
+        _uint_t first = chunk * 512;
+        _uint_t count = ctx->n - first;
+        if (count > 512) count = 512;
+        for (_uint_t k = first; k < first + count; ++k)
+        {
+            const HyperluRowFactor *row = &ctx->rows[k];
+            _uint_t l = ctx->lu_l_ap[k], u = ctx->lu_u_ap[k];
+            if (row->l_len)
+            {
+                memcpy(ctx->lu_l_ai + l, row->l_idx, row->l_len * sizeof(_uint_t));
+                memcpy(ctx->lu_l_ax + l, row->l_val, row->l_len * sizeof(double));
+                if (row->l_len > 1)
+                    sort_csr_pair_real(ctx->lu_l_ai + l, ctx->lu_l_ax + l, row->l_len);
+            }
+            ctx->lu_u_ai[u] = k;
+            memcpy(ctx->lu_u_ax + u, row->u_val, row->u_len * sizeof(double));
+            for (_uint_t q = 1; q < row->u_len; ++q)
+                ctx->lu_u_ai[u + q] = ctx->col_to_step[row->u_idx[q]];
+            if (row->u_len > 2)
+                sort_csr_pair_real(ctx->lu_u_ai + u + 1, ctx->lu_u_ax + u + 1, row->u_len - 1);
+        }
+    }
+}
+
 int hyperlu_flatten_factors(HyperLUContext *ctx)
+{
+    return hyperlu_flatten_dynamic(ctx, 0);
+}
+
+int hyperlu_flatten_dynamic(HyperLUContext *ctx, int parallel)
 {
     _uint_t n = ctx->n, k;
     size_t l_nnz = 0, u_nnz = 0, l_pos = 0, u_pos = 0;
     size_t elem_sz = ctx->is_complex ? 2 : 1;
     size_t need_l_bytes, need_u_bytes;
 
+    if (!ctx->lu_l_ap) ctx->lu_l_ap = (_uint_t *)hyperlu_malloc(ctx, ((size_t)n + 1) * sizeof(_uint_t));
+    if (!ctx->lu_u_ap) ctx->lu_u_ap = (_uint_t *)hyperlu_malloc(ctx, ((size_t)n + 1) * sizeof(_uint_t));
+    if (!ctx->lu_l_ap || !ctx->lu_u_ap) return HYPERLU_ERR_OOM;
+
     for (k = 0; k < n; ++k)
     {
         l_nnz += ctx->rows[k].l_len;
         u_nnz += ctx->rows[k].u_len;
+        if (parallel)
+        {
+            ctx->lu_l_ap[k + 1] = (_uint_t)l_nnz;
+            ctx->lu_u_ap[k + 1] = (_uint_t)u_nnz;
+        }
     }
-
-    if (!ctx->lu_l_ap) ctx->lu_l_ap = (_uint_t *)hyperlu_malloc(ctx, ((size_t)n + 1) * sizeof(_uint_t));
-    if (!ctx->lu_u_ap) ctx->lu_u_ap = (_uint_t *)hyperlu_malloc(ctx, ((size_t)n + 1) * sizeof(_uint_t));
-    if (!ctx->lu_l_ap || !ctx->lu_u_ap) return HYPERLU_ERR_OOM;
 
     if (l_nnz > ctx->flat_l_cap || !ctx->lu_l_ai || !ctx->lu_l_ax)
     {
@@ -733,7 +852,12 @@ int hyperlu_flatten_factors(HyperLUContext *ctx)
     ctx->lu_l_ap[0] = 0;
     ctx->lu_u_ap[0] = 0;
 
-    for (k = 0; k < n; ++k)
+    if (parallel)
+    {
+        int rc = hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_PACK_REAL);
+        if (rc != HYPERLU_OK) return rc;
+    }
+    for (k = 0; !parallel && k < n; ++k)
     {
         HyperluRowFactor *rf = &ctx->rows[k];
         _uint_t q;
@@ -793,7 +917,7 @@ int hyperlu_flatten_factors(HyperLUContext *ctx)
     hyperlu_btf_update_f_steps(ctx);
 
     /* Sort each row of L and off-diagonal U in ascending step order */
-    if (n > 0)
+    if (!parallel && n > 0)
     {
         for (k = 0; k < n; ++k)
         {

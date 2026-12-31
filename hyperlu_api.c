@@ -142,6 +142,7 @@ static void free_analysis_data(HyperLUContext *ctx)
     ctx->factorized = 0;
     ctx->use_flat_lu = 0;
     ctx->fork_end = 0;
+    ctx->early_plan.width = 0;
     ctx->has_sym_deps = 0;
 }
 
@@ -410,7 +411,8 @@ int HyperLU_Analyze(
         return ret;
     }
 
-    hyperlu_prepare_numeric_plan(ctx, sym_mismatch);
+    if (!hyperlu_probe_branches(ctx, csr_ax))
+        hyperlu_prepare_numeric_plan(ctx, sym_mismatch);
 
     if (ctx->cfg[0] != 0.0) ctx->stat[0] = hyperlu_now_sec() - t0;
     return HYPERLU_OK;
@@ -602,6 +604,22 @@ int HyperLU_Factorize(IHyperLU inst, const _double_t ax[], int threads)
             if (ctx->first_factor_time == 0.0) ctx->first_factor_time = ctx->stat[1];
         }
         return HYPERLU_OK;
+    }
+
+    if (ctx->early_plan.width)
+    {
+        HyperluBranches plan = ctx->early_plan;
+        ctx->early_plan.width = 0;
+        ctx->static_piv_failed = 1;
+        if (use_t >= plan.width && ctx->cfg[18] <= 0.0)
+        {
+            ret = hyperlu_factorize_real_dynamic(ctx, csr_ax, &plan);
+            if (ret == HYPERLU_OK)
+            {
+                ctx->active_threads = use_t;
+                goto FACTOR_DONE;
+            }
+        }
     }
 
     /* Ultra-fast Path 0: Multifrontal supernodal DGEMM / ZGEMM (real, real_ext, and complex)! */
