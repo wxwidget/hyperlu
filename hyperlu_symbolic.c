@@ -649,6 +649,8 @@ void hyperlu_free_supernodes(HyperLUContext *ctx)
         free(ctx->sns);
         ctx->sns = NULL;
     }
+    free(ctx->step_scale);
+    ctx->step_scale = NULL;
     free(ctx->row_to_sn);
     ctx->row_to_sn = NULL;
     ctx->sn_count = 0;
@@ -816,6 +818,23 @@ int hyperlu_build_supernodes(HyperLUContext *ctx)
             }
         }
         s0 = s1;
+    }
+
+    /* C10-019. Neighbouring circuit nodes often share elimination steps
+     * but not input column order. A single scale per step removes a second
+     * indirect stream per nonzero. Limit storage to 15% of the flat factors.
+     * Use the same inverse mapping as b_step, including dynamic re-pivots. */
+    if (!ctx->is_complex && ctx->has_static_scale && ctx->col_scale && ctx->b_step &&
+        n >= 65536 && n <= ctx->flat_alloc_bytes / sizeof(double) * 0.15)
+    {
+        size_t bytes = (size_t)n * sizeof(double);
+        ctx->step_scale = malloc(bytes);
+        if (ctx->step_scale)
+        {
+            for (k = 0; k < n; ++k)
+                ctx->step_scale[ctx->col_to_step[k]] = ctx->col_scale[k];
+            tot_bytes += bytes;
+        }
     }
 
     ctx->sn_count = cnt;

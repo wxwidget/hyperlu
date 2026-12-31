@@ -1857,6 +1857,7 @@ int hyperlu_refactorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
 #ifdef HYPERLU_REAL_CAN_AVX512
         wide = sizeof(_uint_t) == 4 && ctx->n <= INT32_MAX && real_use_avx512f();
 #endif
+        const double *step_scale = ctx->step_scale;
         double tot_fl = 0.0;
 
         for (k = 0; k < n; ++k)
@@ -1864,6 +1865,17 @@ int hyperlu_refactorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
             _uint_t ls = l_ap[k], le = l_ap[k + 1];
             _uint_t us = u_ap[k], ue = u_ap[k + 1];
             _uint_t p, q;
+#if defined(__GNUC__) || defined(__clang__)
+            /* One request per future row covers most short CSR stamps. */
+            if (step_scale && n - k > 12)
+            {
+                _uint_t next = b_ap[k + 12];
+                if (next < b_ap[k + 13])
+                    __builtin_prefetch(ax + b_map[next], 0, 1);
+                if (rscale)
+                    __builtin_prefetch(rscale + rperm[k + 12], 0, 1);
+            }
+#endif
             double piv;
 
             if (ls == le && ue == us + 1 && b_ap[k + 1] == b_ap[k] + 1)
@@ -1894,7 +1906,16 @@ int hyperlu_refactorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
             }
 
             if (ctx->dyn_rscale) ctx->dyn_rscale[k] = 1.0;
-            if (!has_scale)
+            if (step_scale)
+            {
+                double rs = rscale ? rscale[rperm[k]] : 1.0;
+                for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
+                {
+                    _uint_t sc = b_step[p];
+                    w[sc] = rs * ax[b_map[p]] * step_scale[sc];
+                }
+            }
+            else if (!has_scale)
             {
                 if (b_step)
                 {

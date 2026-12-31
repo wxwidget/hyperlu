@@ -438,6 +438,8 @@ typedef struct HyperLUContext
     int disable_schur, disable_btf;
 
     size_t misc_mem_bytes;
+    /* Numeric plan, rebuilt whenever the pivot permutation changes. */
+    double *step_scale;
 } HyperLUContext;
 
 /* Inline helpers */

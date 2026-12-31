@@ -224,10 +224,18 @@ int hyperlu_solve_real(HyperLUContext *ctx, const _double_t *b, _double_t *x)
     }
 
     /* Column unpermute & unscale: x[cp[k]] = col_scale[cp[k]] * y[k] */
-    for (k = 0; k < n; ++k)
+    if (ctx->step_scale)
     {
-        _uint_t c = cp[k];
-        x[c] = (cs ? cs[c] : 1.0) * y[k];
+        for (k = 0; k < n; ++k)
+            x[cp[k]] = ctx->step_scale[k] * y[k];
+    }
+    else
+    {
+        for (k = 0; k < n; ++k)
+        {
+            _uint_t c = cp[k];
+            x[c] = (cs ? cs[c] : 1.0) * y[k];
+        }
     }
     return HYPERLU_OK;
 }
