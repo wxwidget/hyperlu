@@ -182,6 +182,25 @@ static void check_dispatch(void)
         {
             CHECK(result.method == HYPERLU_ORD_CONTRACT);
             CHECK(result.pred_nnz == len && result.pred_flops == 64 * 3000);
+            /* C10-026. Only the BTF path lowers the size threshold.
+             * The prefix contains whole copies, so no edge crosses it. */
+            for (int copies = 146; copies <= 147; ++copies)
+            {
+                for (int block = 0; block <= 1; ++block)
+                {
+                    for (int full = 0; full <= 1; ++full)
+                    {
+                        cfg[27] = -full;
+                        HyperluOrderCand small = select_order(pool, 7 * copies, row_ptr, column, 16,
+                                                              methods, 2, permutation, block);
+                        int reduced = copies == 147 && block && !full;
+                        CHECK((small.method == HYPERLU_ORD_CONTRACT) == reduced);
+                        CHECK(small.pred_nnz == row_ptr[7 * copies]);
+                        CHECK(small.pred_flops == 64 * copies);
+                        free(small.parent);
+                    }
+                }
+            }
         }
         free(result.parent);
         cfg[27] = -1;

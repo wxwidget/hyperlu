@@ -247,8 +247,13 @@ static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap
      * launching the full-graph AMO pair. Keep the C10-020 work guard
      * and the original fallback, including explicit full search. */
     int parallel = (int)ctx->cfg[3] == ORDERING_BEST_PARALLEL && n >= 256;
+    /* C10-026. BTF components are ordered separately (Davis & Natarajan,
+     * 2010). A pool dispatch per component can dominate a short ordering.
+     * Try the existing independent-set contraction down to its recursion
+     * threshold, preserving the leaf, fill and work guards below. */
+    _uint_t min_contract = block && parallel ? 1024 : 16384;
     if (ai && ctx->has_static_scale && !ctx->is_complex && !ctx->disable_schur &&
-        ctx->cfg[27] == 0 && ctx->cfg[22] >= 0 && n >= 16384 && n <= 1048576 &&
+        ctx->cfg[27] == 0 && ctx->cfg[22] >= 0 && n >= min_contract && n <= 1048576 &&
         ap[n] >= 3 * n && ap[n] <= 6 * n &&
         ((int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL ||
          (parallel && ctx->threads_created && ctx->pool_size > 1 && has_leaf_fringe(n, ap))))
