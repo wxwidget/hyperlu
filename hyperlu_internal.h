@@ -129,6 +129,8 @@ typedef enum
     HYPERLU_JOB_MF_SOLVE_CPLX,
     HYPERLU_JOB_MF_REAL_EXT,
     HYPERLU_JOB_MF_SOLVE_REAL_EXT,
+    HYPERLU_JOB_FORWARD,
+    HYPERLU_JOB_BACKWARD,
     HYPERLU_JOB_FACTOR_COMPLEX_DYN
 } HyperluJobType;
 
@@ -376,6 +378,9 @@ typedef struct HyperLUContext
     int              static_piv_failed;
 
     /* Solve scratch buffers (length n) */
+    _uint_t fork_cut, fork_end; /* Independent [0,cut), [cut,end), then shared tail. */
+    const double *fork_rhs;
+    double *fork_x;
     _double_t *solve_y;
     _double_t *solve_z;
     _double_t *refine_r;
@@ -662,6 +667,7 @@ void hyperlu_wait_real_refactor_row(HyperLUContext *ctx, _uint_t row);
 #endif
 
 /* Solve / diagnostics (hyperlu_solve.c) */
+void hyperlu_solve_branch(HyperLUContext *ctx, int tid, int backward);
 int  hyperlu_solve_real(HyperLUContext *ctx, const _double_t *b, _double_t *x);
 int  hyperlu_solve_complex(HyperLUContext *ctx, const _double_t *b, _double_t *x);
 int  hyperlu_solve_trans_real(HyperLUContext *ctx, const _double_t *b, _double_t *x);

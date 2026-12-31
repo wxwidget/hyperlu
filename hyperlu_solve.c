@@ -131,11 +131,57 @@ static inline void solve_u_range_real(
  *   L U z = D_dyn * D_r * P * b,   x = Q * D_c * z
  * ============================================================================ */
 
+/* C10-022. Both sibling ranges read the solved border during backward
+ * substitution. All RHS reads finish before any output scatter (b == x). */
+static void solve_interval(HyperLUContext *ctx, _uint_t lo, _uint_t hi, int backward, double *scratch)
+{
+    double *y = ctx->solve_y;
+    if (backward)
+    {
+        solve_u_range_real(lo, hi, y, scratch, ctx->lu_u_ap, ctx->lu_u_ai, ctx->lu_u_ax, ctx->diag_inv,
+                           ctx->row_to_sn, ctx->sns);
+        /* Column permutation is bijective. Each branch owns its output
+         * positions even when the caller solves in place. */
+        for (_uint_t k = lo; k < hi; ++k)
+        {
+            _uint_t c = ctx->col_perm[k];
+            double scale =
+                ctx->step_scale ? ctx->step_scale[k] : (ctx->col_scale ? ctx->col_scale[c] : 1.0);
+            ctx->fork_x[c] = scale * y[k];
+        }
+        return;
+    }
+    for (_uint_t k = lo; k < hi; ++k)
+    {
+        _uint_t row = ctx->row_perm[k];
+        double scale =
+            (ctx->row_scale ? ctx->row_scale[row] : 1.0) * (ctx->dyn_rscale ? ctx->dyn_rscale[k] : 1.0);
+        double sum = scale * ctx->fork_rhs[row];
+        const double *ax = ctx->lu_l_ax;
+        const _uint_t *ai = ctx->lu_l_ai;
+        _uint_t p = ctx->lu_l_ap[k], end = ctx->lu_l_ap[k + 1];
+        for (; p + 3 < end; p += 4)
+            sum -= ax[p] * y[ai[p]] + ax[p + 1] * y[ai[p + 1]] + ax[p + 2] * y[ai[p + 2]] +
+                   ax[p + 3] * y[ai[p + 3]];
+        for (; p < end; ++p)
+            sum -= ax[p] * y[ai[p]];
+        y[k] = sum;
+    }
+}
+
+void hyperlu_solve_branch(HyperLUContext *ctx, int tid, int backward)
+{
+    double *scratch = ctx->solve_z;
+    if (tid && scratch)
+        scratch += ctx->n / 2;
+    solve_interval(ctx, tid ? ctx->fork_cut : 0, tid ? ctx->fork_end : ctx->fork_cut, backward, scratch);
+}
+
 int hyperlu_solve_real(HyperLUContext *ctx, const _double_t *b, _double_t *x)
 {
     _uint_t n = ctx->n, k;
-    _double_t * __restrict y = ctx->solve_y;
-    _double_t * __restrict ztmp = ctx->solve_z;
+    _double_t *y = ctx->solve_y;
+    _double_t *ztmp = ctx->solve_z;
     const _uint_t * __restrict rp = ctx->row_perm;
     const _uint_t * __restrict cp = ctx->col_perm;
     const _double_t * __restrict rs = ctx->row_scale;
@@ -151,8 +197,25 @@ int hyperlu_solve_real(HyperLUContext *ctx, const _double_t *b, _double_t *x)
     const _int_t * __restrict row_to_sn = ctx->row_to_sn;
     const HyperluSupernode *sns = ctx->sns;
 
-    /* Forward/Backward block substitution for true BTF (or single LU) */
-    if (ctx->btf_active && ctx->btf_has_f && ctx->btf_ptr)
+    if (ctx->fork_end && ctx->threads_created && ctx->pool_size >= 2 && ctx->active_threads >= 2)
+    {
+        int saved = ctx->active_threads;
+        ctx->active_threads = 2;
+        ctx->fork_rhs = b;
+        ctx->fork_x = x;
+        int rc = hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_FORWARD);
+        if (rc == HYPERLU_OK)
+        {
+            solve_interval(ctx, ctx->fork_end, n, 0, ztmp);
+            solve_interval(ctx, ctx->fork_end, n, 1, ztmp);
+            rc = hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_BACKWARD);
+        }
+        ctx->fork_rhs = NULL;
+        ctx->fork_x = NULL;
+        ctx->active_threads = saved;
+        return rc;
+    }
+    else if (ctx->btf_active && ctx->btf_has_f && ctx->btf_ptr)
     {
         const _uint_t * __restrict f_ap   = ctx->btf_f_ap;
         const _uint_t * __restrict f_step = ctx->btf_f_step;

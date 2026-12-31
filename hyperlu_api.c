@@ -141,6 +141,7 @@ static void free_analysis_data(HyperLUContext *ctx)
     ctx->analyzed = 0;
     ctx->factorized = 0;
     ctx->use_flat_lu = 0;
+    ctx->fork_end = 0;
     ctx->has_sym_deps = 0;
 }
 
@@ -501,6 +502,20 @@ static int run_parallel_refactor(HyperLUContext *ctx, const _double_t *csr_ax, i
     ctx->active_threads = threads;
 
     ret = hyperlu_parallel_dispatch(ctx, ctx->is_complex ? HYPERLU_JOB_REFACTOR_COMPLEX : HYPERLU_JOB_REFACTOR_REAL);
+    if (ret == HYPERLU_OK && ctx->fork_end && threads == 2 && !ctx->is_complex)
+    {
+        HyperluThreadWork *ws = &ctx->workers[0];
+        for (_uint_t k = ctx->fork_end; k < n; ++k)
+        {
+            ret = hyperlu_refactorize_real_row(ctx, ws, csr_ax, k);
+            if (ret != HYPERLU_OK)
+            {
+                ws->w_dirty = 1;
+                ctx->par_singular_row = ws->singular_row;
+                break;
+            }
+        }
+    }
     ctx->par_mode = 0;
     if (ret != HYPERLU_OK)
     {

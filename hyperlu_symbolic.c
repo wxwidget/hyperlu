@@ -305,12 +305,75 @@ int hyperlu_build_etree_and_levels(HyperLUContext *ctx, _uint_t *sym_ap, _uint_t
 }
 
 /* Build exact minimal DAG level sets from completed L pattern for Cluster+Pipeline ReFactorize */
+/* C10-022. Find a bordered block triangular partition of the actual factors.
+ * For each later endpoint i record its earliest neighbour in L union U^T.
+ * A cut k is legal until an edge (j,i) with j < k <= i crosses it. The
+ * stack below stores surviving boundaries as backwards links. Each is
+ * popped once, at its longest legal prefix. See docs/experiments/C10-022.
+ * Compare the block independence principle in Davis & Natarajan (2010). */
+static void build_fork(HyperLUContext *ctx, _uint_t *left)
+{
+    _uint_t n = ctx->n;
+    if (ctx->is_complex || !ctx->use_flat_lu || ctx->btf_has_f || !ctx->threads_created ||
+        ctx->pool_size < 2 || n < 131072)
+        return;
+    for (_uint_t i = 0; i < n; ++i)
+        left[i] = i;
+    for (_uint_t i = 0; i < n; ++i)
+    {
+        for (_uint_t q = ctx->lu_l_ap[i]; q < ctx->lu_l_ap[i + 1]; ++q)
+            if (ctx->lu_l_ai[q] < left[i])
+                left[i] = ctx->lu_l_ai[q];
+        for (_uint_t q = ctx->lu_u_ap[i] + 1; q < ctx->lu_u_ap[i + 1]; ++q)
+        {
+            _uint_t j = ctx->lu_u_ai[q];
+            if (i < left[j])
+                left[j] = i;
+        }
+    }
+    /* Dense panels read even padded structural zeros. Keep panels whole
+     * and reserve a disjoint half of solve_z for each worker. */
+    for (_uint_t s = 0; s < ctx->sn_count; ++s)
+    {
+        const HyperluSupernode *sn = &ctx->sns[s];
+        if (sn->stride > n / 2)
+            return;
+        for (_uint_t j = sn->start + 1; j < sn->start + sn->size; ++j)
+            if (sn->start < left[j])
+                left[j] = sn->start;
+        for (_uint_t q = 0; q < sn->col_cnt; ++q)
+            if (sn->start < left[sn->cols[q]])
+                left[sn->cols[q]] = sn->start;
+    }
+    _uint_t best = n / 4;
+    for (_uint_t i = 0;; ++i)
+    {
+        _uint_t k = i, stop = i == n ? 0 : left[i];
+        while (k > stop)
+        {
+            _uint_t gain = k < i - k ? k : i - k;
+            if (gain > best && (i == n || !ctx->row_to_sn || ctx->row_to_sn[i] < 0 ||
+                                ctx->sns[ctx->row_to_sn[i]].start == i))
+            {
+                best = gain;
+                ctx->fork_cut = k;
+                ctx->fork_end = i;
+            }
+            k = left[k - 1];
+        }
+        if (i == n)
+            break;
+        left[i] = k;
+    }
+}
+
 int hyperlu_build_refactor_deps(HyperLUContext *ctx)
 {
     _uint_t n = ctx->n, k;
     _uint_t *level, *pos;
     _uint_t max_lvl = 0;
 
+    ctx->fork_end = 0;
     if (n == 0) { ctx->has_sym_deps = 1; return HYPERLU_OK; }
 
     level = (_uint_t *)calloc((size_t)n, sizeof(_uint_t));
@@ -374,6 +437,7 @@ int hyperlu_build_refactor_deps(HyperLUContext *ctx)
         free(pos);
     }
 
+    build_fork(ctx, level);
     free(level);
     ctx->has_sym_deps = 1;
     return HYPERLU_OK;
@@ -637,6 +701,7 @@ int hyperlu_flatten_factors(HyperLUContext *ctx)
 
 void hyperlu_free_supernodes(HyperLUContext *ctx)
 {
+    ctx->fork_end = 0;
     _uint_t i;
     if (ctx->sns)
     {

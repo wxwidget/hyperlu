@@ -98,6 +98,12 @@ static void run_worker_job(HyperluThreadWork *ws, HyperluJobType job)
     HyperLUContext *ctx = ws->ctx;
     _uint_t n = ctx->n;
 
+    if (job == HYPERLU_JOB_FORWARD || job == HYPERLU_JOB_BACKWARD)
+    {
+        hyperlu_solve_branch(ctx, ws->tid, job == HYPERLU_JOB_BACKWARD);
+        return;
+    }
+
     if (job == HYPERLU_JOB_ORDERING)
     {
         for (;;)
@@ -175,6 +181,28 @@ static void run_worker_job(HyperluThreadWork *ws, HyperluJobType job)
         ws->offdiag_pivots = 0;
         ws->perturbed_pivots = 0;
         ws->status = HYPERLU_OK;
+
+        /* The two branches share no pivot rows. Dispatch completion joins
+         * them before the caller handles the common tail. */
+        if (job == HYPERLU_JOB_REFACTOR_REAL && ctx->fork_end && ctx->workers_active == 2)
+        {
+            _uint_t lo = ws->tid ? ctx->fork_cut : 0;
+            _uint_t hi = ws->tid ? ctx->fork_end : ctx->fork_cut;
+            for (_uint_t k = lo; k < hi; ++k)
+            {
+                rc = hyperlu_refactorize_real_row(ctx, ws, ctx->par_ax, k);
+                if (rc != HYPERLU_OK)
+                {
+                    int expected = HYPERLU_OK;
+                    if (__atomic_compare_exchange_n(&ctx->par_error, &expected, rc, 0,
+                                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+                        ctx->par_singular_row = ws->singular_row;
+                    return;
+                }
+            }
+            ws->w_dirty = 0;
+            return;
+        }
 
         /*
          * Two-Mode Adaptive Dynamic Scheduling (Chen et al., TCAD 2013):

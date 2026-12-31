@@ -1469,6 +1469,15 @@ int hyperlu_refactorize_real_row(
                 w[col_to_step[b_ai[p]]] = ax[b_map[p]];
         }
     }
+    else if (ctx->fork_end && ctx->step_scale && b_step)
+    {
+        /* C10-019: contiguous branch traversal reuses pivot-ordered scales. */
+        for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
+        {
+            _uint_t sc = b_step[p];
+            w[sc] = rs * ax[b_map[p]] * ctx->step_scale[sc];
+        }
+    }
     else
     {
         for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
