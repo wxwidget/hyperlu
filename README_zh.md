@@ -28,6 +28,8 @@
 
 单线程工作流设置 `cfg[3] = ORDERING_BEST_SEQUENTIAL`。如果[排序筛选](docs/experiments/C10-017/README.md)增加了填充，可在分析前设 `cfg[27] = -1` 关闭。库默认仍选并行排序。
 
+[自适应并行重分解](docs/experiments/C10-027/README.md) · rajat26 两核配额，请求两线程，对单线程 KLU 七轮配对重分解 1.641×。计入准备和首解，十次更新全程 0.879×，三十次更新全程 1.165×。[各线程预算对照](docs/experiments/C10-027/results.md)。
+
 [rajat26 分块排序](docs/experiments/C10-026/README.md) · 两核配额下请求四线程，提前降阶对 392dccc 十一轮配对全程 1.104×。另三轮对单线程 KLU 全程 0.854×，对四线程 CKTSO 全程 2.893×。
 
 [提前检测主元抵消](docs/experiments/C10-025/README.md) · rajat29 对 64deb6c 五轮配对，首解 1.371×，首次加十次变系数更新 1.163×。四个电路矩阵请求四线程，两核配额。对单线程 KLU，首解、十次更新、全程几何平均分别为 0.663×、1.729×、1.119×。KLU 赢得全部四题首解和两题全程。[阶段耗时与 CKTSO 对照](docs/experiments/C10-025/results.md)。

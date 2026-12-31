@@ -562,6 +562,51 @@ static void build_fork(HyperLUContext *ctx, _uint_t *left)
     plan_branches(ctx, left);
 }
 
+/* C10-027. Colour the exact L DAG in pivot order. Unlike solve, numeric
+ * replay never consumes the off-block F entries. Seed independent roots by
+ * address, inherit a unique predecessor colour, and defer mixed ancestry
+ * (including every descendant of a deferred row) until the join.
+ * See Davis & Natarajan (2010) for BTF and docs/experiments/C10-027. */
+static void plan_btf_replay(HyperLUContext *ctx, _uint_t *owner)
+{
+    _uint_t n = ctx->n;
+    if (!ctx->btf_has_f || !ctx->use_flat_lu || ctx->is_complex || ctx->mf_valid ||
+        !ctx->threads_created || ctx->pool_size < 2 || n < 32768)
+        return;
+
+    _uint_t count[3] = {0};
+    double cost[3] = {0};
+    for (_uint_t k = 0; k < n; ++k)
+    {
+        _uint_t begin = ctx->lu_l_ap[k], end = ctx->lu_l_ap[k + 1];
+        _uint_t group = (k >= n / 2);
+        double work = 8.0 + (ctx->lu_u_ap[k + 1] - ctx->lu_u_ap[k]);
+        for (_uint_t p = begin; p < end; ++p)
+        {
+            _uint_t j = ctx->lu_l_ai[p];
+            if (j >= k) return;
+            if (p == begin) group = owner[j];
+            else if (group != owner[j]) group = 2;
+            work += 2.0 + (ctx->lu_u_ap[j + 1] - ctx->lu_u_ap[j]);
+        }
+        owner[k] = group;
+        count[group]++;
+        cost[group] += work;
+    }
+
+    /* Require a predicted saving of at least one third before dispatch. */
+    if (3 * fmin(cost[0], cost[1]) < cost[0] + cost[1] + cost[2])
+        return;
+    _uint_t *rows = malloc((size_t)n * sizeof(*rows));
+    if (!rows) return;
+    _uint_t pos[3] = {0, count[0], count[0] + count[1]};
+    ctx->btf_plan = (HyperluBranches){.width = 2, .cut = {0, pos[1], pos[2]}};
+    for (_uint_t k = 0; k < n; ++k)
+        rows[pos[owner[k]]++] = k;
+    ctx->btf_samples = 0;
+    ctx->btf_rows = rows;
+}
+
 /* Build exact minimal DAG level sets from completed L pattern for Cluster+Pipeline ReFactorize */
 int hyperlu_build_refactor_deps(HyperLUContext *ctx)
 {
@@ -569,6 +614,8 @@ int hyperlu_build_refactor_deps(HyperLUContext *ctx)
     _uint_t *level, *pos;
     _uint_t max_lvl = 0;
 
+    free(ctx->btf_rows);
+    ctx->btf_rows = NULL;
     ctx->fork_end = 0;
     if (n == 0) { ctx->has_sym_deps = 1; return HYPERLU_OK; }
 
@@ -634,6 +681,7 @@ int hyperlu_build_refactor_deps(HyperLUContext *ctx)
     }
 
     build_fork(ctx, level);
+    plan_btf_replay(ctx, level);
     free(level);
     ctx->has_sym_deps = 1;
     return HYPERLU_OK;
@@ -944,6 +992,8 @@ int hyperlu_flatten_dynamic(HyperLUContext *ctx, int parallel)
 
 void hyperlu_free_supernodes(HyperLUContext *ctx)
 {
+    free(ctx->btf_rows);
+    ctx->btf_rows = NULL;
     ctx->fork_end = 0;
     _uint_t i;
     if (ctx->sns)

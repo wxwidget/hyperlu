@@ -28,6 +28,8 @@ Ratios are geometric means of baseline time divided by HyperLU time. Values abov
 
 The benchmark selects `cfg[3] = ORDERING_BEST_SEQUENTIAL`. Set `cfg[27] = -1` before analysis to disable the [ordering screen](docs/experiments/C10-017/README.md) if it increases fill. The library default remains parallel ordering.
 
+[Adaptive parallel refactorization](docs/experiments/C10-027/README.md) · On rajat26 with two threads requested, HyperLU reached 1.641× KLU for refactorization. Including setup and the first solve, it reached 0.879× after ten updates and 1.165× after thirty. Seven paired trials against single-thread KLU under a two-CPU quota. [All thread budgets](docs/experiments/C10-027/results.md).
+
 [Block ordering on rajat26](docs/experiments/C10-026/README.md) · With four threads requested under a two-CPU quota, earlier graph reduction reached 1.104× overall against 392dccc in 11 paired trials. Three separate trials gave 0.854× overall against single-thread KLU and 2.893× against four-thread CKTSO.
 
 [Early pivot screening](docs/experiments/C10-025/README.md) · On rajat29, five paired trials against 64deb6c gave 1.371× for the first solve and 1.163× for the first solve plus ten coefficient updates. Across four circuits, HyperLU requested four threads under a two-CPU quota. Against single-thread KLU the geometric means were 0.663× for the first solve, 1.729× for updates and 1.119× overall. KLU won all four first solves and two full sequences. [Timings and CKTSO comparison](docs/experiments/C10-025/results.md).

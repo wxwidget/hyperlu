@@ -387,6 +387,10 @@ typedef struct HyperLUContext
     int              static_piv_failed;
 
     /* Solve scratch buffers (length n) */
+    HyperluBranches btf_plan;
+    unsigned btf_samples;
+    double btf_best[2]; /* Seconds for serial and two-way numeric replay. */
+    _uint_t *btf_rows; /* Stable L-DAG partition for numeric replay only. */
     HyperluBranches early_plan; /* Input partition, consumed once before dynamic LU. */
     _uint_t fork_cut, fork_end; /* Independent [0,cut), [cut,end), then shared tail. */
     HyperluBranches numeric_plan[HYPERLU_BRANCH_MAX + 1], solve_plan[HYPERLU_BRANCH_MAX + 1];
@@ -629,6 +633,7 @@ void hyperlu_btf_update_f_values(HyperLUContext *ctx, const _double_t *ax);
 int  hyperlu_factorize_real_dynamic(HyperLUContext *ctx, const _double_t *ax,
                                     const HyperluBranches *plan);
 int  hyperlu_factorize_real_serial(HyperLUContext *ctx, const _double_t *ax);
+int  hyperlu_replay_btf(HyperLUContext *ctx, HyperluThreadWork *ws, _uint_t lo, _uint_t hi);
 int  hyperlu_refactorize_real_serial(HyperLUContext *ctx, const _double_t *ax);
 int  hyperlu_factorize_real_row(HyperLUContext *ctx, HyperluThreadWork *ws,
                              const _double_t *ax, _uint_t k);

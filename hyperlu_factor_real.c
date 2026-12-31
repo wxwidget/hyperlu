@@ -1862,6 +1862,208 @@ int hyperlu_refactorize_real_row(
     return HYPERLU_OK;
 }
 
+/* Shared fast loop for natural order and topologically sorted BTF groups.
+ * Report errors through private scratch until the pool joins. */
+static inline int replay_range(HyperLUContext *ctx, HyperluThreadWork *ws, const double *ax,
+                               const _uint_t *rows, _uint_t lo, _uint_t hi)
+{
+    _uint_t n = ctx->n;
+    int ret;
+    /* Hoisted ultra-tight supernode-aware left-looking loop */
+    _double_t * __restrict w = ws->w_real;
+    const _uint_t * __restrict l_ap = ctx->lu_l_ap;
+    const _uint_t * __restrict l_ai = ctx->lu_l_ai;
+    _double_t * __restrict l_ax = ctx->lu_l_ax;
+    const _uint_t * __restrict u_ap = ctx->lu_u_ap;
+    const _uint_t * __restrict u_ai = ctx->lu_u_ai;
+    _double_t * __restrict u_ax = ctx->lu_u_ax;
+    _double_t * __restrict diag_inv = ctx->diag_inv;
+    const _uint_t * __restrict col_to_step = ctx->col_to_step;
+    const _uint_t * __restrict b_ap = ctx->b_ap;
+    const _uint_t * __restrict b_ai = ctx->b_ai;
+    const _uint_t * __restrict b_step = ctx->b_step;
+    const _uint_t * __restrict b_map = ctx->b_map;
+    const _int_t  * __restrict row_to_sn = ctx->row_to_sn;
+    const _double_t * __restrict rscale = ctx->row_scale;
+    const _double_t * __restrict cscale = ctx->col_scale;
+    const _uint_t * __restrict rperm = ctx->row_perm;
+    const int has_scale = ctx->has_static_scale;
+    const int check_stab = ctx->par_check_piv_stab;
+    int wide = 0;
+#ifdef HYPERLU_REAL_CAN_AVX512
+    wide = sizeof(_uint_t) == 4 && ctx->n <= INT32_MAX && real_use_avx512f();
+#endif
+    const double *step_scale = ctx->step_scale;
+    double tot_fl = 0.0;
+
+    for (_uint_t i = lo; i < hi; ++i)
+    {
+        _uint_t k = rows ? rows[i] : i;
+        _uint_t ls = l_ap[k], le = l_ap[k + 1];
+        _uint_t us = u_ap[k], ue = u_ap[k + 1];
+        _uint_t p, q;
+#if defined(__GNUC__) || defined(__clang__)
+        /* One request per future row covers most short CSR stamps. */
+        if (step_scale && n - k > 12)
+        {
+            _uint_t next = b_ap[k + 12];
+            if (next < b_ap[k + 13])
+                __builtin_prefetch(ax + b_map[next], 0, 1);
+            if (rscale)
+                __builtin_prefetch(rscale + rperm[k + 12], 0, 1);
+        }
+#endif
+        double piv;
+
+        if (ls == le && ue == us + 1 && b_ap[k + 1] == b_ap[k] + 1)
+        {
+            _uint_t bp = b_ap[k];
+            piv = ax[b_map[bp]];
+            if (has_scale)
+            {
+                double rs = rscale ? rscale[rperm[k]] : 1.0;
+                double cs = cscale ? cscale[b_ai[bp]] : 1.0;
+                piv = rs * piv * cs;
+            }
+            if (ctx->dyn_rscale) ctx->dyn_rscale[k] = 1.0;
+            if (piv == 0.0 || hyperlu_is_bad_double(piv))
+            {
+                ws->singular_row = rperm[k];
+                return (piv == 0.0) ? HYPERLU_ERR_NUM_SINGULAR : HYPERLU_ERR_ABNORMAL_VAL;
+            }
+            u_ax[us] = piv;
+            diag_inv[k] = 1.0 / piv;
+            continue;
+        }
+        if (row_to_sn && row_to_sn[k] >= 0)
+        {
+            ret = hyperlu_refactorize_real_row(ctx, ws, ax, k);
+            if (ret != HYPERLU_OK) return ret;
+            continue;
+        }
+
+        if (ctx->dyn_rscale) ctx->dyn_rscale[k] = 1.0;
+        if (step_scale)
+        {
+            double rs = rscale ? rscale[rperm[k]] : 1.0;
+            for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
+            {
+                _uint_t sc = b_step[p];
+                w[sc] = rs * ax[b_map[p]] * step_scale[sc];
+            }
+        }
+        else if (!has_scale)
+        {
+            if (b_step)
+            {
+                for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
+                    w[b_step[p]] = ax[b_map[p]];
+            }
+            else
+            {
+                for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
+                    w[col_to_step[b_ai[p]]] = ax[b_map[p]];
+            }
+        }
+        else
+        {
+            double rs = rscale ? rscale[rperm[k]] : 1.0;
+            for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
+            {
+                _uint_t orig_c = b_ai[p];
+                _uint_t sc = b_step ? b_step[p] : col_to_step[orig_c];
+                double cs = cscale ? cscale[orig_c] : 1.0;
+                w[sc] = rs * ax[b_map[p]] * cs;
+            }
+        }
+
+        for (p = ls; p < le; ++p)
+        {
+            _uint_t j = l_ai[p];
+            double wj = w[j];
+            double lkj;
+            w[j] = 0.0;
+            if (row_to_sn && row_to_sn[j] >= 0)
+            {
+                const HyperluSupernode *sn = &ctx->sns[row_to_sn[j]];
+                _uint_t s0 = sn->start, bs = sn->size, m = sn->col_cnt;
+                _uint_t rj = j - s0, c;
+                lkj = wj * diag_inv[j];
+                l_ax[p] = lkj;
+                if (lkj != 0.0)
+                {
+                    const double *tr = sn->tri + (size_t)rj * sn->tri_stride;
+                    const double *up = sn->u_panel + (size_t)rj * sn->stride;
+                    for (c = rj + 1; c < bs; ++c) w[s0 + c] -= lkj * tr[c];
+                    for (q = 0; q < m; ++q) w[sn->cols[q]] -= lkj * up[q];
+                    tot_fl += 2.0 * (double)(bs - rj - 1 + m) + 1.0;
+                }
+                continue;
+            }
+            lkj = wj * diag_inv[j];
+            l_ax[p] = lkj;
+            if (lkj != 0.0)
+            {
+                _uint_t ujs = u_ap[j] + 1, uje = u_ap[j + 1];
+                sparse_rank_one(w, u_ai, u_ax, ujs, uje, lkj, wide);
+                tot_fl += 2.0 * (double)(uje - ujs) + 1.0;
+            }
+        }
+
+        piv = w[k];
+        w[k] = 0.0;
+        if (check_stab)
+        {
+            double apiv = fabs(piv), rmax = apiv;
+            for (p = us + 1; p < ue; ++p)
+            {
+                _uint_t col = u_ai[p];
+                double val = w[col];
+                double av = fabs(val);
+                u_ax[p] = val;
+                w[col] = 0.0;
+                if (av > rmax) rmax = av;
+            }
+            if (apiv < 1e-12 * rmax)
+            {
+                ws->singular_row = rperm[k];
+                return HYPERLU_ERR_NUM_SINGULAR;
+            }
+        }
+        else
+        {
+            for (p = us + 1; p < ue; ++p)
+            {
+                _uint_t col = u_ai[p];
+                u_ax[p] = w[col];
+                w[col] = 0.0;
+            }
+        }
+        if (piv == 0.0 || hyperlu_is_bad_double(piv))
+        {
+            ws->singular_row = rperm[k];
+            return (piv == 0.0) ? HYPERLU_ERR_NUM_SINGULAR : HYPERLU_ERR_ABNORMAL_VAL;
+        }
+        u_ax[us] = piv;
+        diag_inv[k] = 1.0 / piv;
+    }
+    ws->flops += tot_fl;
+    return HYPERLU_OK;
+}
+
+int hyperlu_replay_btf(HyperLUContext *ctx, HyperluThreadWork *ws, _uint_t lo, _uint_t hi)
+{
+    if (!ctx->par_do_dyn_scale && !ctx->par_perturb_eps)
+        return replay_range(ctx, ws, ctx->par_ax, ctx->btf_rows, lo, hi);
+
+    for (_uint_t i = lo; i < hi; ++i)
+    {
+        int rc = hyperlu_refactorize_real_row(ctx, ws, ctx->par_ax, ctx->btf_rows[i]);
+        if (rc != HYPERLU_OK) return rc;
+    }
+    return HYPERLU_OK;
+}
+
 int hyperlu_refactorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
 {
     _uint_t n = ctx->n, k;
@@ -1884,184 +2086,12 @@ int hyperlu_refactorize_real_serial(HyperLUContext *ctx, const _double_t *ax)
 
     if (ctx->par_do_dyn_scale == 0 && ctx->par_perturb_eps == 0.0)
     {
-        /* Hoisted ultra-tight supernode-aware left-looking loop */
-        _double_t * __restrict w = ctx->serial_ws.w_real;
-        const _uint_t * __restrict l_ap = ctx->lu_l_ap;
-        const _uint_t * __restrict l_ai = ctx->lu_l_ai;
-        _double_t * __restrict l_ax = ctx->lu_l_ax;
-        const _uint_t * __restrict u_ap = ctx->lu_u_ap;
-        const _uint_t * __restrict u_ai = ctx->lu_u_ai;
-        _double_t * __restrict u_ax = ctx->lu_u_ax;
-        _double_t * __restrict diag_inv = ctx->diag_inv;
-        const _uint_t * __restrict col_to_step = ctx->col_to_step;
-        const _uint_t * __restrict b_ap = ctx->b_ap;
-        const _uint_t * __restrict b_ai = ctx->b_ai;
-        const _uint_t * __restrict b_step = ctx->b_step;
-        const _uint_t * __restrict b_map = ctx->b_map;
-        const _int_t  * __restrict row_to_sn = ctx->row_to_sn;
-        const _double_t * __restrict rscale = ctx->row_scale;
-        const _double_t * __restrict cscale = ctx->col_scale;
-        const _uint_t * __restrict rperm = ctx->row_perm;
-        const int has_scale = ctx->has_static_scale;
-        const int check_stab = ctx->par_check_piv_stab;
-        int wide = 0;
-#ifdef HYPERLU_REAL_CAN_AVX512
-        wide = sizeof(_uint_t) == 4 && ctx->n <= INT32_MAX && real_use_avx512f();
-#endif
-        const double *step_scale = ctx->step_scale;
-        double tot_fl = 0.0;
-
-        for (k = 0; k < n; ++k)
+        ret = replay_range(ctx, &ctx->serial_ws, ax, NULL, 0, n);
+        if (ret != HYPERLU_OK)
         {
-            _uint_t ls = l_ap[k], le = l_ap[k + 1];
-            _uint_t us = u_ap[k], ue = u_ap[k + 1];
-            _uint_t p, q;
-#if defined(__GNUC__) || defined(__clang__)
-            /* One request per future row covers most short CSR stamps. */
-            if (step_scale && n - k > 12)
-            {
-                _uint_t next = b_ap[k + 12];
-                if (next < b_ap[k + 13])
-                    __builtin_prefetch(ax + b_map[next], 0, 1);
-                if (rscale)
-                    __builtin_prefetch(rscale + rperm[k + 12], 0, 1);
-            }
-#endif
-            double piv;
-
-            if (ls == le && ue == us + 1 && b_ap[k + 1] == b_ap[k] + 1)
-            {
-                _uint_t bp = b_ap[k];
-                piv = ax[b_map[bp]];
-                if (has_scale)
-                {
-                    double rs = rscale ? rscale[rperm[k]] : 1.0;
-                    double cs = cscale ? cscale[b_ai[bp]] : 1.0;
-                    piv = rs * piv * cs;
-                }
-                if (ctx->dyn_rscale) ctx->dyn_rscale[k] = 1.0;
-                if (piv == 0.0 || hyperlu_is_bad_double(piv))
-                {
-                    ctx->stat[18] = (double)rperm[k];
-                    return (piv == 0.0) ? HYPERLU_ERR_NUM_SINGULAR : HYPERLU_ERR_ABNORMAL_VAL;
-                }
-                u_ax[us] = piv;
-                diag_inv[k] = 1.0 / piv;
-                continue;
-            }
-            if (row_to_sn && row_to_sn[k] >= 0)
-            {
-                ret = hyperlu_refactorize_real_row(ctx, &ctx->serial_ws, ax, k);
-                if (ret != HYPERLU_OK) { ctx->stat[18] = (double)ctx->serial_ws.singular_row; return ret; }
-                continue;
-            }
-
-            if (ctx->dyn_rscale) ctx->dyn_rscale[k] = 1.0;
-            if (step_scale)
-            {
-                double rs = rscale ? rscale[rperm[k]] : 1.0;
-                for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
-                {
-                    _uint_t sc = b_step[p];
-                    w[sc] = rs * ax[b_map[p]] * step_scale[sc];
-                }
-            }
-            else if (!has_scale)
-            {
-                if (b_step)
-                {
-                    for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
-                        w[b_step[p]] = ax[b_map[p]];
-                }
-                else
-                {
-                    for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
-                        w[col_to_step[b_ai[p]]] = ax[b_map[p]];
-                }
-            }
-            else
-            {
-                double rs = rscale ? rscale[rperm[k]] : 1.0;
-                for (p = b_ap[k]; p < b_ap[k + 1]; ++p)
-                {
-                    _uint_t orig_c = b_ai[p];
-                    _uint_t sc = b_step ? b_step[p] : col_to_step[orig_c];
-                    double cs = cscale ? cscale[orig_c] : 1.0;
-                    w[sc] = rs * ax[b_map[p]] * cs;
-                }
-            }
-
-            for (p = ls; p < le; ++p)
-            {
-                _uint_t j = l_ai[p];
-                double wj = w[j];
-                double lkj;
-                w[j] = 0.0;
-                if (row_to_sn && row_to_sn[j] >= 0)
-                {
-                    const HyperluSupernode *sn = &ctx->sns[row_to_sn[j]];
-                    _uint_t s0 = sn->start, bs = sn->size, m = sn->col_cnt;
-                    _uint_t rj = j - s0, c;
-                    lkj = wj * diag_inv[j];
-                    l_ax[p] = lkj;
-                    if (lkj != 0.0)
-                    {
-                        const double *tr = sn->tri + (size_t)rj * sn->tri_stride;
-                        const double *up = sn->u_panel + (size_t)rj * sn->stride;
-                        for (c = rj + 1; c < bs; ++c) w[s0 + c] -= lkj * tr[c];
-                        for (q = 0; q < m; ++q) w[sn->cols[q]] -= lkj * up[q];
-                        tot_fl += 2.0 * (double)(bs - rj - 1 + m) + 1.0;
-                    }
-                    continue;
-                }
-                lkj = wj * diag_inv[j];
-                l_ax[p] = lkj;
-                if (lkj != 0.0)
-                {
-                    _uint_t ujs = u_ap[j] + 1, uje = u_ap[j + 1];
-                    sparse_rank_one(w, u_ai, u_ax, ujs, uje, lkj, wide);
-                    tot_fl += 2.0 * (double)(uje - ujs) + 1.0;
-                }
-            }
-
-            piv = w[k];
-            w[k] = 0.0;
-            if (check_stab)
-            {
-                double apiv = fabs(piv), rmax = apiv;
-                for (p = us + 1; p < ue; ++p)
-                {
-                    _uint_t col = u_ai[p];
-                    double val = w[col];
-                    double av = fabs(val);
-                    u_ax[p] = val;
-                    w[col] = 0.0;
-                    if (av > rmax) rmax = av;
-                }
-                if (apiv < 1e-12 * rmax)
-                {
-                    ctx->stat[18] = (double)rperm[k];
-                    return HYPERLU_ERR_NUM_SINGULAR;
-                }
-            }
-            else
-            {
-                for (p = us + 1; p < ue; ++p)
-                {
-                    _uint_t col = u_ai[p];
-                    u_ax[p] = w[col];
-                    w[col] = 0.0;
-                }
-            }
-            if (piv == 0.0 || hyperlu_is_bad_double(piv))
-            {
-                ctx->stat[18] = (double)rperm[k];
-                return (piv == 0.0) ? HYPERLU_ERR_NUM_SINGULAR : HYPERLU_ERR_ABNORMAL_VAL;
-            }
-            u_ax[us] = piv;
-            diag_inv[k] = 1.0 / piv;
+            ctx->stat[18] = (double)ctx->serial_ws.singular_row;
+            return ret;
         }
-        ctx->serial_ws.flops += tot_fl;
     }
     else
     {

@@ -151,6 +151,102 @@ static void check_dynamic(int border)
     CHECK(HyperLU_Free(solver) == HYPERLU_OK);
 }
 
+/* C10-027. Two irreducible tridiagonal blocks with a one-way coupling.
+ * F belongs to solve. It must not serialize numeric replay. */
+static void check_btf_replay(void)
+{
+    enum
+    {
+        V = 32768
+    };
+    IHyperLU solver = NULL;
+    double *cfg;
+    CHECK(HyperLU_Initialize(&solver, &cfg, NULL, NULL) == HYPERLU_OK);
+    CHECK(HyperLU_CreateThreads(solver, 4) == HYPERLU_OK);
+    HyperLUContext *ctx = (HyperLUContext *)solver;
+    cfg[3] = ORDERING_AMD;
+    cfg[23] = 0;
+    _uint_t p = 0;
+    for (_uint_t i = 0; i < V; ++i)
+    {
+        ap[i] = p;
+        if (i)
+            ai[p++] = i - 1;
+        diag[i] = p;
+        ai[p++] = i;
+        if (i + 1 != V / 2 && i + 1 < V)
+            ai[p++] = i + 1;
+        exact[i] = (int)(i % 9) - 4;
+    }
+    ap[V] = p;
+    for (int step = 0; step < 9; ++step)
+    {
+        for (_uint_t i = 0; i < V; ++i)
+        {
+            rhs[i] = 0;
+            for (_uint_t q = ap[i]; q < ap[i + 1]; ++q)
+            {
+                ax[q] = q == diag[i] ? 5 + step : -0.25 - step * 0.01;
+                rhs[i] += ax[q] * exact[ai[q]];
+            }
+        }
+        if (!step)
+        {
+            CHECK(HyperLU_Analyze(solver, V, ax, ai, ap, MATRIX_ROW_REAL, NULL, NULL, NULL, NULL) ==
+                  HYPERLU_OK);
+            CHECK(HyperLU_Factorize(solver, ax, 1) == HYPERLU_OK);
+            CHECK(ctx->btf_f_nnz == 1 && ctx->btf_rows && !ctx->fork_end);
+            for (_uint_t i = 0; i < V; ++i)
+            {
+                CHECK(ctx->btf_rows[i] < V);
+                diag[ctx->btf_rows[i]] = i;
+            }
+            for (_uint_t k = 0; k < V; ++k)
+            {
+                CHECK(ctx->btf_rows[diag[k]] == k);
+                for (_uint_t q = ctx->lu_l_ap[k]; q < ctx->lu_l_ap[k + 1]; ++q)
+                {
+                    _uint_t j = ctx->lu_l_ai[q];
+                    CHECK(diag[j] < diag[k]);
+                    if (diag[k] < ctx->btf_plan.cut[2])
+                        CHECK((diag[j] < ctx->btf_plan.cut[1]) == (diag[k] < ctx->btf_plan.cut[1]));
+                }
+            }
+            for (_uint_t i = 0; i < V; ++i)
+                diag[i] = ap[i] + (i != 0);
+        }
+        else
+        {
+            cfg[12] = step == 3;
+            if (step >= 7)
+            {
+                CHECK(ctx->btf_samples == (unsigned)(step - 3));
+                /* Exercise both choices without relying on clock noise. */
+                ctx->btf_best[0] = step == 7 ? 1 : 3;
+                ctx->btf_best[1] = 2;
+            }
+            CHECK(HyperLU_ReFactorize(solver, ax, step == 2 ? 1 : 4) == HYPERLU_OK);
+            const int expected[] = {0, 2, 1, 2, 1, 2, 1, 1, 2};
+            CHECK(ctx->active_threads == expected[step]);
+            CHECK(!ctx->branch_job);
+        }
+        CHECK(HyperLU_Solve(solver, rhs, out) == HYPERLU_OK);
+        check_vector(out, exact, V);
+        if (step == 1)
+        {
+            _uint_t r = ctx->row_perm[ctx->btf_rows[0]];
+            for (_uint_t q = ap[r]; q < ap[r + 1]; ++q)
+                ax[q] = 0;
+            cfg[13] = 0;
+            CHECK(HyperLU_ReFactorize(solver, ax, 2) == HYPERLU_ERR_NUM_SINGULAR);
+            cfg[13] = 1;
+            CHECK(ctx->btf_samples == 1);
+            CHECK(ctx->stat[18] == r && !ctx->branch_job);
+        }
+    }
+    CHECK(HyperLU_Free(solver) == HYPERLU_OK);
+}
+
 int main(void)
 {
     IHyperLU solver = NULL;
@@ -205,6 +301,7 @@ int main(void)
     check_four_chains();
     check_dynamic(0);
     check_dynamic(1);
+    check_btf_replay();
     puts("parallel branch tests passed");
     return EXIT_SUCCESS;
 }

@@ -193,18 +193,24 @@ static void run_worker_job(HyperluThreadWork *ws, HyperluJobType job)
         {
             _uint_t lo = ctx->branch_job->cut[ws->tid];
             _uint_t hi = ctx->branch_job->cut[ws->tid + 1];
-            for (_uint_t k = lo; k < hi; ++k)
+            if (ctx->branch_job == &ctx->btf_plan)
+                rc = hyperlu_replay_btf(ctx, ws, lo, hi);
+            else
             {
-                rc = is_refac ? hyperlu_refactorize_real_row(ctx, ws, ctx->par_ax, k)
-                              : hyperlu_factorize_real_row(ctx, ws, ctx->par_ax, k);
-                if (rc != HYPERLU_OK)
+                for (_uint_t k = lo; k < hi; ++k)
                 {
-                    int expected = HYPERLU_OK;
-                    if (__atomic_compare_exchange_n(&ctx->par_error, &expected, rc, 0,
-                                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-                        ctx->par_singular_row = ws->singular_row;
-                    return;
+                    rc = is_refac ? hyperlu_refactorize_real_row(ctx, ws, ctx->par_ax, k)
+                                  : hyperlu_factorize_real_row(ctx, ws, ctx->par_ax, k);
+                    if (rc != HYPERLU_OK) break;
                 }
+            }
+            if (rc != HYPERLU_OK)
+            {
+                int expected = HYPERLU_OK;
+                if (__atomic_compare_exchange_n(&ctx->par_error, &expected, rc, 0,
+                                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+                    ctx->par_singular_row = ws->singular_row;
+                return;
             }
             ws->w_dirty = !is_refac;
             return;
@@ -614,12 +620,21 @@ int hyperlu_parallel_dispatch(HyperLUContext *ctx, HyperluJobType job)
     ctx->par_barrier_gen = 0;
 
     pthread_mutex_lock(&ctx->job_mutex);
-    ctx->workers_active = ctx->active_threads;
+    int participate = job == HYPERLU_JOB_REFACTOR_REAL && ctx->branch_job == &ctx->btf_plan;
+    ctx->workers_active = ctx->active_threads - participate;
     ctx->workers_finished = 0;
     ctx->job_type = job;
     ctx->job_gen++;
     pthread_cond_broadcast(&ctx->job_cond);
 
+    /* Only worker zero is active for this job. The caller owns scratch
+     * slot one until the join and continues with the shared tail. */
+    if (participate)
+    {
+        pthread_mutex_unlock(&ctx->job_mutex);
+        run_worker_job(&ctx->workers[1], job);
+        pthread_mutex_lock(&ctx->job_mutex);
+    }
     while (ctx->workers_finished < ctx->pool_size)
     {
         pthread_cond_wait(&ctx->done_cond, &ctx->job_mutex);
@@ -640,6 +655,7 @@ int hyperlu_decide_threads(HyperLUContext *ctx, int req_threads, int is_refac)
     /* Automatic serial/parallel control (cfg[13] != 0):
      * avoid thread wakeup/barrier overhead on very small matrices.
      * Note: stat[3] stores structural (real) flop count; complex costs ~4x more! */
+    if (is_refac && ctx->btf_rows) return 2;
     if (ctx->cfg[13] != 0.0)
     {
         size_t nnz_est = is_refac ? (ctx->nnz_l + ctx->nnz_u) : ctx->nnz;

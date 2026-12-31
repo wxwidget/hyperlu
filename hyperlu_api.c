@@ -505,6 +505,7 @@ static int run_parallel_refactor(HyperLUContext *ctx, const _double_t *csr_ax, i
 
     const HyperluBranches *plan = ctx->fork_end && threads <= HYPERLU_BRANCH_MAX
                                    ? &ctx->numeric_plan[threads] : NULL;
+    if (ctx->btf_rows) plan = &ctx->btf_plan;
     ctx->branch_job = plan;
     if (plan) ctx->active_threads = plan->width;
     ret = hyperlu_parallel_dispatch(ctx, ctx->is_complex ? HYPERLU_JOB_REFACTOR_COMPLEX : HYPERLU_JOB_REFACTOR_REAL);
@@ -519,16 +520,22 @@ static int run_parallel_refactor(HyperLUContext *ctx, const _double_t *csr_ax, i
     }
     if (ret == HYPERLU_OK && plan)
     {
-        HyperluThreadWork *ws = &ctx->workers[0];
-        for (_uint_t k = plan->cut[threads]; k < n; ++k)
+        int btf = plan == &ctx->btf_plan;
+        HyperluThreadWork *ws = &ctx->workers[btf ? 1 : 0];
+        if (btf)
+            ret = hyperlu_replay_btf(ctx, ws, plan->cut[threads], n);
+        else
         {
-            ret = hyperlu_refactorize_real_row(ctx, ws, csr_ax, k);
-            if (ret != HYPERLU_OK)
+            for (_uint_t k = plan->cut[threads]; k < n; ++k)
             {
-                ws->w_dirty = 1;
-                ctx->par_singular_row = ws->singular_row;
-                break;
+                ret = hyperlu_refactorize_real_row(ctx, ws, csr_ax, k);
+                if (ret != HYPERLU_OK) break;
             }
+        }
+        if (ret != HYPERLU_OK)
+        {
+            ws->w_dirty = 1;
+            ctx->par_singular_row = ws->singular_row;
         }
     }
     ctx->par_mode = 0;
@@ -809,6 +816,15 @@ int HyperLU_ReFactorize(IHyperLU inst, const _double_t ax[], int threads)
     }
 
     if (!ctx->sns && ctx->sn_count == 0) hyperlu_build_supernodes(ctx);
+    /* C10-027. Compare two real updates per route without repeating any
+     * factorization. The faster sample discounts cold scratch and scheduling
+     * stalls. Explicit serial requests and nonstandard scaling do not train. */
+    int tune = use_t > 1 && ctx->btf_rows && ctx->cfg[13] != 0.0 &&
+               ctx->cfg[12] == 0.0 && ctx->cfg[18] <= 0.0;
+    unsigned sample = ctx->btf_samples;
+    if (tune && (sample < 4 ? (sample & 1) : ctx->btf_best[0] <= ctx->btf_best[1]))
+        use_t = 1;
+    double start = tune && sample < 4 ? hyperlu_now_sec() : 0.0;
     if (use_t > 1)
     {
         if (!ctx->has_sym_deps) hyperlu_build_refactor_deps(ctx);
@@ -825,6 +841,17 @@ int HyperLU_ReFactorize(IHyperLU inst, const _double_t ax[], int threads)
 
     if (ret == HYPERLU_OK)
     {
+        if (tune)
+        {
+            if (sample < 4)
+            {
+                int route = use_t > 1;
+                double elapsed = hyperlu_now_sec() - start;
+                if (sample < 2 || elapsed < ctx->btf_best[route])
+                    ctx->btf_best[route] = elapsed;
+            }
+            ctx->btf_samples = (sample + 1) % 64;
+        }
         if (ctx->btf_active && ctx->btf_has_f)
             hyperlu_btf_update_f_values(ctx, csr_ax);
         if (ctx->cfg[0] != 0.0)
