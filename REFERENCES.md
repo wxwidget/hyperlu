@@ -4,6 +4,8 @@ Cite HyperLU as *HyperLU contributors. HyperLU, sparse direct LU solver. Version
 
 ## Algorithms
 
+- Rose, D. J., Tarjan, R. E., and Lueker, G. S. (1976). Algorithmic aspects of vertex elimination on graphs. *SIAM Journal on Computing*, 5(2), 266–283. [DOI](https://doi.org/10.1137/0205021) · [Independent sets in HyperLU](docs/experiments/C10-020/README.md)
+
 - Liu, J. W. H. (1990). The role of elimination trees in sparse factorization. *SIAM Journal on Matrix Analysis and Applications*, 11(1), 134–172. [DOI](https://doi.org/10.1137/0611010) · [Tree renumbering and ownership in HyperLU](docs/experiments/H1-004/README.md)
 
 - Gilbert, J. R., and Peierls, T. (1988). Sparse partial pivoting in time proportional to arithmetic operations. *SIAM Journal on Scientific and Statistical Computing*, 9(5), 862–874. [DOI](https://doi.org/10.1137/0909058)

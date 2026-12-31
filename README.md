@@ -4,7 +4,17 @@
 
 **HyperLU is an open-source sparse LU solver for large circuit simulations.** Use it for DC operating points, transient analysis and nonsymmetric systems whose coefficients change at fixed sparsity. It accepts real and complex CSR or CSC matrices with 32-bit or 64-bit indices. The MIT-licensed C core builds without external solver libraries.
 
-**Ten real circuit matrices, one thread, one trial each.** For a first solve and ten full coefficient updates, HyperLU ran **2.598×** as fast as CKTSO and **1.866×** as fast as KLU on common successes. KLU led on first-solve time overall. [Experiment and reproduction](docs/experiments/C10-018/README.md)
+**Four circuit matrices, one thread, three trials per solver.** All three solvers passed 4/4. With [independent-set ordering](docs/experiments/C10-020/README.md) and [pivot-ordered scaling](docs/experiments/C10-019/README.md), HyperLU was **3.413×** as fast as CKTSO and tied KLU (**0.999×**) for a first solve plus ten full coefficient changes. KLU led on the first solve. [Per-matrix results](docs/experiments/C10-020/results.md)
+
+| Baseline | First solve | Ten updates | Complete |
+|---|---:|---:|---:|
+| CKTSO | 4.770× | 1.184× | 3.413× |
+| KLU | 0.542× | 1.711× | 0.999× |
+| HyperLU d0dc06b (seven paired trials) | 1.437× | 1.016× | 1.315× |
+
+The ordering change improved three of four sequences. On transient, the cost check rejected the reduced order after the extra work, giving 0.922×. The earlier ten-case experiment below used a different version and suite.
+
+**Earlier C10-018 benchmark · Ten real circuit matrices, one thread, one trial each.** For a first solve and ten full coefficient updates, HyperLU ran **2.598×** as fast as CKTSO and **1.866×** as fast as KLU on common successes. KLU led on first-solve time overall. [Experiment and reproduction](docs/experiments/C10-018/README.md)
 
 | Baseline | Solved | First solve | Ten updates | Complete |
 |---|---:|---:|---:|---:|

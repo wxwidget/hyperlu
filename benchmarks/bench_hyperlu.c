@@ -8,7 +8,7 @@
 #include "mm_loader.h"
 
 static const char *const ORD_NAMES[] = {
-    "NAT", "USR", "BP", "BS", "AMD", "AMM", "AMO1", "AMO2", "AMO3", "AMDF", "ND", "Markowitz"
+    "NAT", "USR", "BP", "BS", "AMD", "AMM", "AMO1", "AMO2", "AMO3", "AMDF", "ND", "Markowitz", "Contract"
 };
 
 static void run_one(const SSMat *m, const char *tag) {
@@ -47,7 +47,7 @@ static void run_one(const SSMat *m, const char *tag) {
         goto destroy;
     }
     int ord_id = (int)stat[16];
-    const char *ord = (ord_id >= 0 && ord_id <= 11) ? ORD_NAMES[ord_id] : "UNK";
+    const char *ord = (ord_id >= 0 && (size_t)ord_id < sizeof(ORD_NAMES) / sizeof(*ORD_NAMES)) ? ORD_NAMES[ord_id] : "UNK";
     double flops = stat[3];
     int sn = (int)stat[12];
     int reps = (m->nnz > 1000000 || flops > 1e10) ? 2 : (flops > 1e8 ? 3 : 5);

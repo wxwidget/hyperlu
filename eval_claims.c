@@ -26,7 +26,7 @@ static double now_sec(void)
 }
 
 static const char *const ORD_NAMES[] = {
-    "NAT", "USR", "BP", "BS", "AMD", "AMM", "AMO1", "AMO2", "AMO3", "AMDF"
+    "NAT", "USR", "BP", "BS", "AMD", "AMM", "AMO1", "AMO2", "AMO3", "AMDF", "ND", "Markowitz", "Contract"
 };
 
 static uint64_t rng_s = 0xCAFEBABE12345678ULL;

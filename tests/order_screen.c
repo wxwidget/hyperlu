@@ -40,8 +40,91 @@ static void evaluate(HyperLUContext *ctx, int expected, int probes)
     CHECK(count == probes);
 }
 
+/* Compare the sum of wave costs with an independent full-graph count.
+ * A long cycle forces recursion. A ladder adds cubic pivots and shared
+ * neighbours. The complete graph has no eligible independent set. */
+static void check_contraction(void)
+{
+    enum
+    {
+        M = 4096
+    };
+    static _uint_t ptr[M + 1], col[4 * M], order[M];
+    static int seen[M];
+    for (int kind = 0; kind < 3; ++kind)
+    {
+        _uint_t n = kind == 0 ? M : kind == 1 ? 32 : 5;
+        _uint_t len = 0;
+        memset(seen, 0, sizeof(seen));
+        for (_uint_t i = 0; i < n; ++i)
+        {
+            ptr[i] = len;
+            if (kind == 2)
+            {
+                for (_uint_t j = 0; j < n; ++j)
+                    if (j != i)
+                        col[len++] = j;
+                continue;
+            }
+            col[len++] = (i + 1) % n;
+            col[len++] = (i + n - 1) % n;
+            if (kind == 1)
+                col[len++] = (i + n / 2) % n;
+        }
+        ptr[n] = len;
+        HyperluOrderCand c = {0};
+        int ok = contract_order(0, n, ptr, col, 16, order, &c);
+        CHECK(ok == (kind != 2));
+        if (!ok)
+            continue;
+        CHECK(c.method == HYPERLU_ORD_CONTRACT);
+        for (_uint_t i = 0; i < n; ++i)
+        {
+            CHECK(order[i] < n);
+            CHECK(!seen[order[i]]);
+            seen[order[i]] = 1;
+        }
+        double flops, nnz;
+        _uint_t height;
+        CHECK(hyperlu_estimate_ordering_cost(n, ptr, col, order, &height, &flops, &nnz) == HYPERLU_OK);
+        CHECK(c.pred_nnz == nnz && c.pred_flops == flops);
+    }
+}
+
+/* Repeated four-node cliques have exactly the minimum allowed average
+ * degree. Each contributes degrees 3,2,1,0 regardless of tie breaking. */
+static void check_dispatch(void)
+{
+    enum
+    {
+        M = 16384
+    };
+    static _uint_t ptr[M + 1], col[3 * M], order[M];
+    static const int methods[] = {ORDERING_AMO2, ORDERING_AMO3};
+    HyperLUContext ctx = {0};
+    ctx.cfg[3] = ORDERING_BEST_SEQUENTIAL;
+    ctx.has_static_scale = 1;
+    for (_uint_t i = 0; i < M; ++i)
+    {
+        ptr[i] = 3 * i;
+        for (_uint_t j = 1; j <= 3; ++j)
+            col[3 * i + j - 1] = i ^ j;
+    }
+    ptr[M] = 3 * M;
+    HyperluOrderCand result = select_order(&ctx, M, ptr, col, 16, methods, 2, order, 0);
+    CHECK(result.method == HYPERLU_ORD_CONTRACT);
+    CHECK(result.pred_flops == 7 * M && result.pred_nnz == 3 * M);
+    CHECK(!calls[ORDERING_AMO2] && !calls[ORDERING_AMO3]);
+    ctx.cfg[27] = -1;
+    result = select_order(&ctx, M, ptr, col, 16, methods, 2, order, 0);
+    CHECK(result.method != HYPERLU_ORD_CONTRACT);
+    CHECK(calls[ORDERING_AMO2] && calls[ORDERING_AMO3]);
+}
+
 int main(void)
 {
+    check_contraction();
+    check_dispatch();
     HyperLUContext ctx = {0};
     ctx.n = N;
     ctx.cfg[3] = ORDERING_BEST_SEQUENTIAL;

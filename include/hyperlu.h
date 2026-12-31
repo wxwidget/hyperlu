@@ -35,7 +35,7 @@ stat[12]: # of supernodes
 stat[13]: # of perturbed pivots
 stat[14]: # of factorizations performed
 stat[15]: # of refactorizations performed
-stat[16]: selected ordering method
+stat[16]: selected ordering method (12: independent-set reduction with AMO2 core)
 stat[17]: factor algorithm
 stat[18]: singular row index (in original order)
 stat[29]: license expiration date (YYYYMMDD)
@@ -83,6 +83,8 @@ cfg[26]: experimental fixed-pivot rank updates for serial real multifrontal LU.
          roundoff differs from replay. [default] 0
 cfg[27]: For ORDERING_BEST_SEQUENTIAL with flop scoring, 0 screens AMO2/AMO3
          on sparse real graphs of at least 65536 vertices (including SCCs).
+         First tries independent-set reduction on scaled real graphs with
+         16384 to 1048576 vertices and average degree from 3 through 6.
          Positive enables the legacy shortlist above 512 vertices. Negative
          requests full search. Screening may increase fill. [default] 0
 */

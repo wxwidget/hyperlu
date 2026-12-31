@@ -700,6 +700,7 @@ int hyperlu_camd_order(
 
 #define HYPERLU_ORD_ND 10
 #define HYPERLU_ORD_DIRECTED 11
+#define HYPERLU_ORD_CONTRACT 12
 
 int hyperlu_nd_camd_order(_uint_t n, const _uint_t *sym_ap, const _uint_t *sym_ai,
                        double dense_thresh, _uint_t *perm_out);

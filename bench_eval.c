@@ -25,7 +25,7 @@ static double now_sec(void)
 }
 
 static const char *const ORD_NAMES[] = {
-    "NAT", "USR", "BP", "BS", "AMD", "AMM", "AMO1", "AMO2", "AMO3", "AMDF"
+    "NAT", "USR", "BP", "BS", "AMD", "AMM", "AMO1", "AMO2", "AMO3", "AMDF", "ND", "Markowitz", "Contract"
 };
 
 static int g_pass = 0;

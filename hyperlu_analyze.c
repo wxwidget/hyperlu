@@ -105,12 +105,134 @@ static int screen_sparse_order(HyperLUContext *ctx, HyperluOrderCand *candidates
            work <= 1.125 * fmin(a->pred_flops, b->pred_flops);
 }
 
+/* C10-020. The input is the simple symmetric union. Eliminating an
+ * independent set preserves each selected degree d and induces a clique
+ * on its neighbours. For d <= 3 the d*(d-1) new arcs fit in the 2*d
+ * deleted slots. Charge the prefix once, order only the residual graph.
+ * See docs/experiments/C10-020 for the cost model and limits. */
+static int contract_order(int depth, _uint_t n, const _uint_t *ap, const _uint_t *ai, _uint_t dense,
+                          _uint_t *perm, HyperluOrderCand *res)
+{
+    _uint_t *map = calloc(n, sizeof(*map)), *vertices = malloc((size_t)n * sizeof(*map));
+    _uint_t *ptr = malloc(((size_t)n + 1) * sizeof(*map)), *cols = NULL;
+    _uint_t *mark = calloc(n, sizeof(*mark)), *order = malloc((size_t)n * sizeof(*map));
+    int ok = 0;
+    if (!map || !vertices || !ptr || !mark || !order)
+        goto done;
+    _uint_t cut = 0, core = 0;
+    double fill = 0, work = 0;
+    for (_uint_t pass = 0; pass <= 1; ++pass)
+        for (_uint_t i = 0; i < n; ++i)
+        {
+            _uint_t d = ap[i + 1] - ap[i];
+            if (map[i] || d > 3 || (pass == 0 ? d > 2 : d <= 2))
+                continue;
+            map[i] = HYPERLU_EMPTY;
+            perm[cut++] = i;
+            fill += 2 * d;
+            work += 2 * d * d;
+            for (_uint_t q = ap[i]; q < ap[i + 1]; ++q)
+                map[ai[q]] = 1;
+        }
+    if (cut < n / 5 || cut == n)
+        goto done;
+    for (_uint_t i = 0; i < n; ++i)
+        if (map[i] != HYPERLU_EMPTY)
+        {
+            map[i] = core;
+            vertices[core++] = i;
+        }
+    cols = malloc((size_t)ap[n] * sizeof(*cols));
+    if (!cols)
+        goto done;
+    _uint_t len = 0;
+    for (_uint_t i = 0; i < core; ++i)
+    {
+        _uint_t v = vertices[i];
+        ptr[i] = len;
+        mark[i] = i + 1;
+        for (_uint_t q = ap[v]; q < ap[v + 1]; ++q)
+        {
+            _uint_t w = ai[q];
+            if (map[w] == HYPERLU_EMPTY)
+            {
+                for (_uint_t t = ap[w]; t < ap[w + 1]; ++t)
+                {
+                    _uint_t j = map[ai[t]];
+                    if (mark[j] == i + 1)
+                        continue;
+                    mark[j] = i + 1;
+                    cols[len++] = j;
+                }
+            }
+            else if (mark[map[w]] != i + 1)
+            {
+                mark[map[w]] = i + 1;
+                cols[len++] = map[w];
+            }
+        }
+    }
+    ptr[core] = len;
+    HyperluOrderCand cost = {.method = ORDERING_AMO2, .perm = order};
+    if (!(depth < 3 && core >= 1024 &&
+          contract_order(depth + 1, core, ptr, cols, dense, order, &cost)) &&
+        hyperlu_compute_ordering_with_cost(ORDERING_AMO2, core, ptr, cols, dense, &cost))
+        goto done;
+    /* Reinsert each independent pivot immediately before its first
+     * surviving neighbour. It commutes with every earlier core pivot.
+     * Recycle mark for inverse ranks, ptr for heads and map for links. */
+    for (_uint_t i = 0; i < core; ++i)
+    {
+        mark[order[i]] = i;
+        ptr[i] = HYPERLU_EMPTY;
+    }
+    for (_uint_t i = cut; i > 0; --i)
+    {
+        _uint_t v = perm[i - 1], first = core - 1;
+        for (_uint_t q = ap[v]; q < ap[v + 1]; ++q)
+            if (mark[map[ai[q]]] < first)
+                first = mark[map[ai[q]]];
+        map[v] = ptr[first];
+        ptr[first] = v;
+    }
+    _uint_t out = 0;
+    for (_uint_t i = 0; i < core; ++i)
+    {
+        for (_uint_t v = ptr[i]; v != HYPERLU_EMPTY; v = map[v])
+            perm[out++] = v;
+        perm[out++] = vertices[order[i]];
+    }
+    res->pred_flops = cost.pred_flops + work;
+    res->pred_nnz = cost.pred_nnz + fill;
+    res->method = HYPERLU_ORD_CONTRACT;
+    ok = 1;
+done:
+    free(map);
+    free(vertices);
+    free(ptr);
+    free(cols);
+    free(mark);
+    free(order);
+    return ok;
+}
+
 /* Every worker reads the same graph until dispatch joins. Preserve the
  * method list order when breaking equal-cost ties, including on SCCs. */
 static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap,
                                      _uint_t *ai, _uint_t dense, const int *methods,
                                      int count, _uint_t *perm, int block)
 {
+    /* Bound scratch space and retain the ordinary race on costly cores. */
+    if (ai && ctx->has_static_scale && !ctx->is_complex && !ctx->disable_schur &&
+        ctx->cfg[27] == 0 && ctx->cfg[22] >= 0 && (int)ctx->cfg[3] == ORDERING_BEST_SEQUENTIAL &&
+        n >= 16384 && n <= 1048576 && ap[n] >= 3 * n && ap[n] <= 6 * n)
+    {
+        HyperluOrderCand reduced = {0};
+        if (contract_order(0, n, ap, ai, dense, perm, &reduced) &&
+            reduced.pred_nnz > 0 && reduced.pred_nnz <= 3.0 * ap[n] &&
+            reduced.pred_flops <= 32.0 * reduced.pred_nnz)
+            return reduced;
+    }
     HyperluOrderCand candidates[7] = {0};
     /* C10-002 shortlist. Explicit orderings and minimum-fill mode keep
      * their original semantics. Positive cfg[27] keeps the previous shortlist. */
