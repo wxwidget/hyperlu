@@ -87,6 +87,8 @@ cfg[27]: For ORDERING_BEST_SEQUENTIAL with flop scoring, 0 screens AMO2/AMO3
          16384 to 1048576 vertices and average degree from 3 through 6.
          Positive enables the legacy shortlist above 512 vertices. Negative
          requests full search. Screening may increase fill. [default] 0
+         With BEST_PARALLEL and a thread pool, zero enables paired AMO2/AMO3
+         screening on the same scaled real graphs. Nonzero keeps full search.
 */
 
 /*-------------------------------------------------------------------------------------------------*/

@@ -28,6 +28,8 @@ Ratios are geometric means of baseline time divided by HyperLU time. Values abov
 
 The benchmark selects `cfg[3] = ORDERING_BEST_SEQUENTIAL`. Set `cfg[27] = -1` before analysis to disable the [ordering screen](docs/experiments/C10-017/README.md) if it increases fill. The library default remains parallel ordering.
 
+[Parallel ordering experiment](docs/experiments/C10-021/README.md) · Testing two orderings first shortened the full sequence on three circuits by a geometric mean factor of 1.199× at two threads. The ten updates alone ran at 0.939×. The weighted critical path selected the same candidates as arithmetic cost on all four circuits tested.
+
 ## Get your first solution
 
 Install a C and C++ compiler and GNU Make (on Debian/Ubuntu, install build-essential). The default build requires x86-64 with AVX2 and FMA.

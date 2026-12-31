@@ -4,6 +4,8 @@ Cite HyperLU as *HyperLU contributors. HyperLU, sparse direct LU solver. Version
 
 ## Algorithms
 
+- Brent, R. P. (1974). The parallel evaluation of general arithmetic expressions. *Journal of the ACM*, 21(2), 201–206. [DOI](https://doi.org/10.1145/321812.321815) · [Work and span in HyperLU](docs/experiments/C10-021/README.md)
+
 - Rose, D. J., Tarjan, R. E., and Lueker, G. S. (1976). Algorithmic aspects of vertex elimination on graphs. *SIAM Journal on Computing*, 5(2), 266–283. [DOI](https://doi.org/10.1137/0205021) · [Independent sets in HyperLU](docs/experiments/C10-020/README.md)
 
 - Liu, J. W. H. (1990). The role of elimination trees in sparse factorization. *SIAM Journal on Matrix Analysis and Applications*, 11(1), 134–172. [DOI](https://doi.org/10.1137/0611010) · [Tree renumbering and ownership in HyperLU](docs/experiments/H1-004/README.md)

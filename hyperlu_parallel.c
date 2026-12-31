@@ -104,7 +104,9 @@ static void run_worker_job(HyperluThreadWork *ws, HyperluJobType job)
         {
             int idx = __atomic_fetch_add(&ctx->par_order_next, 1, __ATOMIC_RELAXED);
             if (idx >= ctx->par_order_count) break;
-            hyperlu_run_ordering_candidate(ctx, &ctx->par_order_cands[idx]);
+            /* A rejected shortlist retains both owned permutations. */
+            if (!ctx->par_order_cands[idx].perm)
+                hyperlu_run_ordering_candidate(ctx, &ctx->par_order_cands[idx]);
         }
         return;
     }

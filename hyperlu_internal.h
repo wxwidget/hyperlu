@@ -186,6 +186,8 @@ typedef struct HyperluOrderCand
     int method;         /* _ordering_t */
     int status;
     _uint_t *perm;      /* length n: new_idx -> old_idx (symmetric order of A+A^T) */
+    int measure_span; /* Set only for concurrent probes. */
+    double span; /* Weighted longest path, zero when unavailable. */
     double pred_flops;
     double pred_nnz;
     _uint_t etree_height;

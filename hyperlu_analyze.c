@@ -216,6 +216,15 @@ done:
     return ok;
 }
 
+/* C10-021. Brent (1974) motivates the work/span decomposition. This
+ * heuristic prices streamed factor entries at four arithmetic units each.
+ * It models a symmetric elimination tree, not the eventual pivoted LU DAG. */
+static double parallel_order_score(const HyperluOrderCand *c, _uint_t n, int workers)
+{
+    double work = c->pred_flops + 4 * c->pred_nnz + n;
+    return work / workers + (1.0 - 1.0 / workers) * c->span;
+}
+
 /* Every worker reads the same graph until dispatch joins. Preserve the
  * method list order when breaking equal-cost ties, including on SCCs. */
 static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap,
@@ -247,10 +256,40 @@ static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap
     ctx->par_order_cands = candidates;
     ctx->par_order_count = count;
     ctx->par_order_next = 0;
+    int priced = 0;
     if (parallel && ctx->threads_created && ctx->pool_size > 1)
     {
-        ctx->active_threads = ctx->pool_size < count ? ctx->pool_size : count;
-        hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_ORDERING);
+        /* Probe the adjacent AMO slots in place. If a method list changes,
+         * the ordinary full race still works and retains its tie order. */
+        if (ai && ctx->has_static_scale && !ctx->is_complex && !ctx->disable_schur &&
+            ctx->cfg[27] == 0 && ctx->cfg[22] >= 0 && n >= 16384 && n <= 1048576 &&
+            ap[n] >= 3 * n && ap[n] <= 6 * n)
+        {
+            for (int i = 1; i < count; ++i)
+            {
+                if (!((methods[i - 1] == ORDERING_AMO2 && methods[i] == ORDERING_AMO3) ||
+                      (methods[i - 1] == ORDERING_AMO3 && methods[i] == ORDERING_AMO2)))
+                    continue;
+                HyperluOrderCand *pair = candidates + i - 1;
+                pair[0].measure_span = pair[1].measure_span = 1;
+                ctx->par_order_cands = pair;
+                ctx->par_order_count = 2;
+                ctx->active_threads = 2;
+                hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_ORDERING);
+                ctx->par_order_cands = candidates;
+                ctx->par_order_count = count;
+                ctx->par_order_next = 0;
+                priced = pair[0].status == HYPERLU_OK && pair[1].status == HYPERLU_OK &&
+                         pair[0].span > 0 && pair[1].span > 0 &&
+                         inexpensive_pattern(&pair[0], ap[n]) && inexpensive_pattern(&pair[1], ap[n]);
+                break;
+            }
+        }
+        if (!priced)
+        {
+            ctx->active_threads = ctx->pool_size < count ? ctx->pool_size : count;
+            hyperlu_parallel_dispatch(ctx, HYPERLU_JOB_ORDERING);
+        }
     }
     else if (parallel && (!block || n >= 512))
         run_order_cands_parallel_temp(ctx, count);
@@ -320,6 +359,7 @@ static HyperluOrderCand select_order(HyperLUContext *ctx, _uint_t n, _uint_t *ap
         HyperluOrderCand *c = &candidates[i];
         if (c->status != HYPERLU_OK || !c->perm) continue;
         double score = ctx->cfg[22] < 0 ? c->pred_nnz : c->pred_flops;
+        if (priced) score = parallel_order_score(c, n, ctx->pool_size);
         if (best < 0 || score < minimum)
         {
             minimum = score;

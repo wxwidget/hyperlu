@@ -861,13 +861,35 @@ static _uint_t ordering_tree_height(_uint_t n, const _uint_t *parent, _uint_t *d
     return height;
 }
 
+/* C10-021. Parent indices increase in elimination order (Liu, 1990).
+ * Traverse backwards so each parent-to-root cost is available before its
+ * children. A pivot with d later neighbours costs 2*d*d arithmetic units,
+ * plus a proxy for streaming 2*d factor entries and visiting the row.
+ * See docs/experiments/C10-021 for the model's limitations. */
+static double ordering_span(_uint_t n, const _uint_t *parent, const _uint_t *degree,
+                            const _int_t *counts)
+{
+    double *path = malloc((size_t)n * sizeof(*path));
+    if (!path) return 0;
+    double longest = 0;
+    for (_uint_t i = n; i > 0; --i)
+    {
+        _uint_t u = i - 1, p = parent[u];
+        double d = degree ? (double)degree[u] : (counts[u] > 1 ? counts[u] - 1.0 : 0.0);
+        path[u] = 2 * d * d + 8 * d + 1 + (p == HYPERLU_EMPTY ? 0 : path[p]);
+        if (path[u] > longest) longest = path[u];
+    }
+    free(path);
+    return longest;
+}
+
 static int compute_ordering(
     int method,
     _uint_t n,
     const _uint_t *sym_ap,
     const _uint_t *sym_ai,
     _uint_t dense_thresh,
-    _uint_t *perm, HyperluOrderCand *cost, _uint_t **parent_out)
+    _uint_t *perm, HyperluOrderCand *cost, _uint_t **parent_out, int measure_span)
 {
     int counted = 0;
     _uint_t i, k, nel = 0, ndense = 0;
@@ -1464,6 +1486,9 @@ static int compute_ordering(
                     count_ordering_tree(n, sym_ap, sym_ai, perm, pe, len, last,
                                         n >= 2000, &work, cost);
                 }
+                if (measure_span)
+                    cost->span = ordering_span(n, len, have_degrees ? filled_degree : NULL,
+                                               (const _int_t *)prev_ext);
                 counted = 1;
             }
             if (n >= 2000)
@@ -1510,14 +1535,14 @@ static int compute_ordering(
 int hyperlu_compute_ordering(int method, _uint_t n, const _uint_t *sym_ap, const _uint_t *sym_ai,
                           _uint_t dense_thresh, _uint_t *perm)
 {
-    return compute_ordering(method, n, sym_ap, sym_ai, dense_thresh, perm, NULL, NULL);
+    return compute_ordering(method, n, sym_ap, sym_ai, dense_thresh, perm, NULL, NULL, 0);
 }
 
 int hyperlu_compute_ordering_with_cost(int method, _uint_t n, const _uint_t *sym_ap,
                                     const _uint_t *sym_ai, _uint_t dense_thresh,
                                     HyperluOrderCand *cost)
 {
-    return compute_ordering(method, n, sym_ap, sym_ai, dense_thresh, cost->perm, cost, NULL);
+    return compute_ordering(method, n, sym_ap, sym_ai, dense_thresh, cost->perm, cost, NULL, 0);
 }
 
 /* ============================================================================
@@ -1675,7 +1700,8 @@ int hyperlu_run_ordering_candidate(HyperLUContext *ctx, HyperluOrderCand *cand)
     /* A block-local tree cannot describe dependencies between SCCs. */
     _uint_t **parent = ctx->par_order_n == ctx->n ? &cand->parent : NULL;
     cand->status = compute_ordering(cand->method, ctx->par_order_n, ctx->par_sym_ap,
-                                    ctx->par_sym_ai, ctx->par_dense_thresh, cand->perm, cand, parent);
+                                    ctx->par_sym_ai, ctx->par_dense_thresh, cand->perm, cand, parent,
+                                    cand->measure_span);
     return cand->status;
 }
 

@@ -119,6 +119,59 @@ static void check_dispatch(void)
     result = select_order(&ctx, M, ptr, col, 16, methods, 2, order, 0);
     CHECK(result.method != HYPERLU_ORD_CONTRACT);
     CHECK(calls[ORDERING_AMO2] && calls[ORDERING_AMO3]);
+
+    /* C10-021. Pool workers are compiled separately and use real ordering.
+     * Every clique has a path of cost 43 + 25 + 11 + 1, independent of
+     * the number of disconnected copies. Test both slot directions. */
+    IHyperLU solver = NULL;
+    double *cfg;
+    CHECK(HyperLU_Initialize(&solver, &cfg, NULL, NULL) == HYPERLU_OK);
+    CHECK(HyperLU_CreateThreads(solver, 2) == HYPERLU_OK);
+    HyperLUContext *pool = (HyperLUContext *)solver;
+    pool->has_static_scale = 1;
+    cfg[3] = ORDERING_BEST_PARALLEL;
+    const int reverse[] = {ORDERING_AMO3, ORDERING_AMO2, ORDERING_AMDF};
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        cfg[27] = pass == 2 ? -1 : 0;
+        result = select_order(pool, M, ptr, col, 16, pass ? reverse : methods, pass ? 3 : 2, order, 1);
+        CHECK(result.span == (pass == 2 ? 0 : 80));
+        CHECK(result.pred_flops == 7 * M && result.pred_nnz == 3 * M);
+        CHECK(!pool->par_order_cands && !pool->par_order_count);
+        free(result.parent);
+    }
+    /* One dense component hidden among isolated nodes passes the initial
+     * density filter but exceeds the 192 work/entry limit. All three
+     * methods tie, so only a full fallback can return the first slot. */
+    enum
+    {
+        V = 32768,
+        K = 384
+    };
+    static _uint_t row[V + 1], col_dense[K * (K - 1)], output[V];
+    _uint_t used = 0;
+    for (_uint_t i = 0; i < V; ++i)
+    {
+        row[i] = used;
+        if (i < K)
+            for (_uint_t j = 0; j < K; ++j)
+                if (i != j)
+                    col_dense[used++] = j;
+    }
+    row[V] = used;
+    cfg[27] = 0;
+    const int fallback[] = {ORDERING_AMDF, ORDERING_AMO2, ORDERING_AMO3};
+    result = select_order(pool, V, row, col_dense, V, fallback, 3, output, 1);
+    CHECK(result.method == ORDERING_AMDF && result.pred_flops > 192 * result.pred_nnz);
+    CHECK(!pool->par_order_cands && !pool->par_order_count);
+    free(result.parent);
+    CHECK(HyperLU_Free(solver) == HYPERLU_OK);
+
+    /* More work but a shorter critical path wins with four workers. */
+    HyperluOrderCand a = {.pred_flops = 100, .span = 90};
+    HyperluOrderCand b = {.pred_flops = 120, .span = 40};
+    CHECK(parallel_order_score(&a, 10, 1) < parallel_order_score(&b, 10, 1));
+    CHECK(parallel_order_score(&a, 10, 4) > parallel_order_score(&b, 10, 4));
 }
 
 int main(void)

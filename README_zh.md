@@ -28,6 +28,8 @@
 
 单线程工作流设置 `cfg[3] = ORDERING_BEST_SEQUENTIAL`。如果[排序筛选](docs/experiments/C10-017/README.md)增加了填充，可在分析前设 `cfg[27] = -1` 关闭。库默认仍选并行排序。
 
+[并行排序实验](docs/experiments/C10-021/README.md) · 双线程先试两个排序，三题三轮全程几何平均 1.199×，十次更新单独看为 0.939×。四个电路上，加权依赖链和单看运算量选出的候选相同。
+
 ## 跑通第一个方程组
 
 在 Linux 上安装 C/C++ 编译器和 GNU Make。Debian/Ubuntu 可安装 build-essential。默认构建面向支持 AVX2 和 FMA 的 x86-64。
